@@ -1,0 +1,277 @@
+a2ui Plan：{
+  "version": "arkui-json.0.1",
+  "title": "上海到深圳出行草稿",
+  "intentSummary": "生成一张覆盖打车-飞机-打车三段行程的出行草稿卡片，缺少航班、酒店及费用等具体数据。",
+  "theme": "blue",
+  "nodes": [
+    {
+      "type": "Page",
+      "props": {
+        "title": "上海 → 深圳出行草稿"
+      },
+      "children": [
+        {
+          "type": "Card",
+          "props": {
+            "title": "第一段：打车前往浦东机场"
+          },
+          "children": [
+            {
+              "type": "Row",
+              "props": {},
+              "children": [
+                {
+                  "type": "Badge",
+                  "props": {
+                    "text": "打车"
+                  }
+                },
+                {
+                  "type": "Badge",
+                  "props": {
+                    "text": "待确认车型"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "Text",
+              "props": {
+                "text": "出发地：上海（待填写）"
+              }
+            },
+            {
+              "type": "Text",
+              "props": {
+                "text": "目的地：上海浦东国际机场"
+              }
+            },
+            {
+              "type": "Metric",
+              "props": {
+                "label": "预估时间",
+                "value": "未提供"
+              }
+            },
+            {
+              "type": "Metric",
+              "props": {
+                "label": "预估费用",
+                "value": "未提供"
+              }
+            },
+            {
+              "type": "Input",
+              "props": {
+                "placeholder": "请输入出发地址",
+                "label": "出发地址"
+              }
+            },
+            {
+              "type": "Input",
+              "props": {
+                "placeholder": "请输入期望出发时间",
+                "label": "出发时间"
+              }
+            }
+          ]
+        },
+        {
+          "type": "Divider",
+          "props": {}
+        },
+        {
+          "type": "Card",
+          "props": {
+            "title": "第二段：飞行前往深圳"
+          },
+          "children": [
+            {
+              "type": "Row",
+              "props": {},
+              "children": [
+                {
+                  "type": "Badge",
+                  "props": {
+                    "text": "航班"
+                  }
+                },
+                {
+                  "type": "Badge",
+                  "props": {
+                    "text": "待确认航班号"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "Text",
+              "props": {
+                "text": "出发机场：上海浦东国际机场（PVG）"
+              }
+            },
+            {
+              "type": "Text",
+              "props": {
+                "text": "到达机场：深圳宝安国际机场（SZX）"
+              }
+            },
+            {
+              "type": "Metric",
+              "props": {
+                "label": "航班号",
+                "value": "未提供"
+              }
+            },
+            {
+              "type": "Metric",
+              "props": {
+                "label": "起飞时间",
+                "value": "未提供"
+              }
+            },
+            {
+              "type": "Metric",
+              "props": {
+                "label": "到达时间",
+                "value": "未提供"
+              }
+            },
+            {
+              "type": "Input",
+              "props": {
+                "placeholder": "请输入航班号",
+                "label": "航班号"
+              }
+            },
+            {
+              "type": "Input",
+              "props": {
+                "placeholder": "请输入起飞时间",
+                "label": "起飞时间"
+              }
+            }
+          ]
+        },
+        {
+          "type": "Divider",
+          "props": {}
+        },
+        {
+          "type": "Card",
+          "props": {
+            "title": "第三段：深圳打车前往宾馆"
+          },
+          "children": [
+            {
+              "type": "Row",
+              "props": {},
+              "children": [
+                {
+                  "type": "Badge",
+                  "props": {
+                    "text": "打车"
+                  }
+                },
+                {
+                  "type": "Badge",
+                  "props": {
+                    "text": "待确认目的地"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "Text",
+              "props": {
+                "text": "出发地：深圳宝安国际机场（SZX）"
+              }
+            },
+            {
+              "type": "Text",
+              "props": {
+                "text": "目的地：深圳宾馆（待填写）"
+              }
+            },
+            {
+              "type": "Metric",
+              "props": {
+                "label": "预估时间",
+                "value": "未提供"
+              }
+            },
+            {
+              "type": "Metric",
+              "props": {
+                "label": "预估费用",
+                "value": "未提供"
+              }
+            },
+            {
+              "type": "Input",
+              "props": {
+                "placeholder": "请输入宾馆名称或地址",
+                "label": "宾馆信息"
+              }
+            }
+          ]
+        },
+        {
+          "type": "Divider",
+          "props": {}
+        },
+        {
+          "type": "Notice",
+          "props": {
+            "text": "当前为出行草稿预览，未执行任何打车或订票操作。请补充航班、地址、时间等信息并确认后再使用。"
+          }
+        },
+        {
+          "type": "Row",
+          "props": {},
+          "children": [
+            {
+              "type": "Button",
+              "props": {
+                "text": "补充信息",
+                "actionId": "fillData"
+              }
+            },
+            {
+              "type": "Button",
+              "props": {
+                "text": "确认草稿",
+                "actionId": "confirm",
+                "kind": "confirm"
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "actions": [
+    {
+      "id": "confirm",
+      "label": "确认草稿",
+      "kind": "confirm",
+      "requiresConfirmation": true
+    },
+    {
+      "id": "fillData",
+      "label": "补充信息",
+      "kind": "confirm",
+      "requiresConfirmation": false
+    }
+  ],
+  "missingData": [
+    "上海出发地址",
+    "浦东机场出发时间",
+    "航班号",
+    "起飞时间",
+    "到达时间",
+    "深圳宾馆名称或地址",
+    "打车预估费用",
+    "打车预估时间"
+  ]
+}

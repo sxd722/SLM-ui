@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://local.slm-ui/a2ui.schema.json",
+  "title": "A2UI v0.1",
+  "type": "object",
+  "required": ["version", "screen", "startCard", "state", "cards"],
+  "properties": {
+    "version": { "const": "0.1" },
+    "screen": { "type": "string", "minLength": 1 },
+    "startCard": { "type": "string", "minLength": 1 },
+    "state": { "type": "object", "additionalProperties": true },
+    "cards": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/card" }
+    }
+  },
+  "$defs": {
+    "field": {
+      "type": "object",
+      "required": ["key", "label", "widget"],
+      "properties": {
+        "key": { "type": "string", "minLength": 1 },
+        "label": { "type": "string", "minLength": 1 },
+        "widget": { "enum": ["text", "number", "date", "select"] },
+        "required": { "type": "boolean" },
+        "options": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "action": {
+      "type": "object",
+      "required": ["id", "label", "kind"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "label": { "type": "string", "minLength": 1 },
+        "kind": { "enum": ["navigate", "update_state", "select_item", "submit", "reset"] },
+        "target": { "type": "string" },
+        "state": { "type": "object", "additionalProperties": true }
+      }
+    },
+    "card": {
+      "type": "object",
+      "required": ["id", "type", "title"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "type": { "enum": ["form", "summary", "list", "detail", "confirm", "success"] },
+        "title": { "type": "string", "minLength": 1 },
+        "description": { "type": "string" },
+        "fields": { "type": "array", "items": { "$ref": "#/$defs/field" } },
+        "items": { "type": "array", "items": { "type": "object", "additionalProperties": true } },
+        "actions": { "type": "array", "items": { "$ref": "#/$defs/action" } }
+      }
+    }
+  }
+}

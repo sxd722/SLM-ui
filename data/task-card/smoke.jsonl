@@ -1,0 +1,5 @@
+{"id":"tc.smoke.weather","prompt":"帮我查上海今天和未来一周天气","expectedTaskId":"weather.query","expectedRecipeId":"weather.basic_forecast","expectedSlots":{"city":"上海","date":"今天"}}
+{"id":"tc.smoke.countdown","prompt":"帮我生成一张6月28日马拉松比赛的倒计时卡片","expectedTaskId":"countdown.timer","expectedRecipeId":"time.countdown_card","expectedSlots":{"eventName":"马拉松比赛","targetDate":"6月28日"}}
+{"id":"tc.smoke.transport","prompt":"订明天从上海到深圳的高铁票，二等座","expectedTaskId":"transport.booking","expectedRecipeId":"transport.ticket_booking","expectedSlots":{"from":"上海","to":"深圳","date":"明天"}}
+{"id":"tc.smoke.shopping","prompt":"帮我对比三款降噪耳机的价格、评分和配送","expectedTaskId":"shopping.compare","expectedRecipeId":"shopping.compare_products","expectedSlots":{"keyword":"降噪耳机"}}
+{"id":"tc.smoke.unknown","prompt":"这个东西帮我弄一下","expectedTaskId":"unknown","expectedRecipeId":"generic.intent_clarify","expectedSlots":{},"expectedFallback":true}

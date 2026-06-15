@@ -1,0 +1,15 @@
+node_modules/
+dist/
+reports/
+*.log
+.env
+.DS_Store
+
+# Large model binaries — download manually (see README "Model files")
+models/
+
+# Generated pipeline/smoke outputs
+data/generated/
+
+# OS / editor cruft
+Thumbs.db
