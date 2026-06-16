@@ -752,13 +752,37 @@ function renderPrefabStack(result: PrefabGenerationResult): string {
           intentId: result.plan.intentId,
           role: 'primary',
           slots: result.plan.slots,
-          selectedTool: (result.plan.dataHints.selectedTool as OrchestrationItem['selectedTool']) || 'generic.prepareCard',
+          selectedTool: defaultToolForPrefab(result.plan.prefabId),
           toolArgs: {},
           confidence: result.plan.confidence,
           requiresConfirmation: false
         } as OrchestrationItem
       ];
   return `<div class="prefab-stack layout-${escapeHtml(result.orchestrationPlan?.composition.layoutMode ?? 'stack')}">${bindings.map((item, index) => renderPrefabItem(item, result.toolResults?.[index], index)).join('')}</div>`;
+}
+
+function defaultToolForPrefab(prefabId: string): OrchestrationItem['selectedTool'] {
+  const map: Record<string, OrchestrationItem['selectedTool']> = {
+    'weather.action_advice': 'weather.getForecast',
+    'care.proactive_message': 'message.composeGreeting',
+    'focus.dnd_session': 'focus.prepareDndSession',
+    'sports.watch_countdown': 'time.resolveCountdownTarget',
+    'time.countdown_card': 'time.resolveCountdownTarget',
+    'event.countdown_card': 'time.resolveCountdownTarget',
+    'shopping.price_decision': 'shopping.prepareDecision',
+    'finance.bill_reminder': 'finance.prepareBillReminder',
+    'home.iot_control': 'iot.prepareDeviceCommand',
+    'mobility.ride_hailing': 'mobility.prepareRideRequest',
+    'device.system_governance': 'device.prepareSystemAction',
+    'sports.live_companion': 'sports.getLiveContext',
+    'media.headphone_music': 'media.preparePlayback',
+    'health.sleep_nudge': 'health.prepareSleepNudge',
+    'communication.reply_draft': 'communication.prepareReplyDraft',
+    'security.privacy_alert': 'security.prepareSafetyChecklist',
+    'checklist.preparation': 'checklist.prepareItems'
+  };
+  if (prefabId.startsWith('generic.')) return 'generic.prepareCard';
+  return map[prefabId] ?? 'generic.prepareCard';
 }
 
 function renderPrefabItem(item: OrchestrationItem, toolResult: ToolCallResult | undefined, index: number): string {

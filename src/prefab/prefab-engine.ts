@@ -805,11 +805,14 @@ function inferOrchestrationItems(prompt: string, candidates: PrefabCandidate[]):
     const definition = registry.find((item) => item.prefabId === prefabId);
     if (definition) selected.set(prefabId, definition);
   };
+  const hasFocusIntent = /(免打扰|勿扰|专注|会议)/.test(prompt);
+  const hasCareIntent = /(短信|微信|问候|关心|告诉|发给|发送).*(父母|爸妈|妈妈|爸爸|家人)|(?:父母|爸妈|妈妈|爸爸|家人).*(短信|微信|问候|关心|告诉|发送)/.test(prompt);
+  const hasSportsCountdownIntent = /(倒计时|观赛|比赛|开赛|苏超|世界杯|NBA)/i.test(prompt);
   if (/(天气|带伞|降雨|气温|温度)/.test(prompt)) add('weather.action_advice');
-  if (/(短信|微信|问候|关心|父母|爸妈|妈妈|爸爸|家人)/.test(prompt)) add('care.proactive_message');
-  if (/(免打扰|勿扰|专注|会议)/.test(prompt)) add('focus.dnd_session');
+  if (hasFocusIntent) add('focus.dnd_session');
+  if (hasCareIntent) add('care.proactive_message');
   if (/(日程|计划|安排|提醒)/.test(prompt)) add('generic.timeline_card');
-  if (/(倒计时|观赛|比赛|开赛|苏超|世界杯|NBA)/i.test(prompt)) add(/(观赛|比赛|苏超|世界杯|NBA)/i.test(prompt) ? 'sports.watch_countdown' : 'time.countdown_card');
+  if (hasSportsCountdownIntent) add(/(观赛|比赛|苏超|世界杯|NBA)/i.test(prompt) ? 'sports.watch_countdown' : 'time.countdown_card');
   if (/(付款|支付|账单|还款)/.test(prompt)) add('finance.bill_reminder');
   if (/(空调|灯|窗帘|设备|打开|关闭)/.test(prompt)) add('home.iot_control');
   if (selected.size === 0 && candidates[0]) add(candidates[0].prefabId);
@@ -838,10 +841,14 @@ function mergeExplicitIntentItems(items: OrchestrationItem[], prompt: string, ca
   const byPrefab = new Map(items.map((item) => [item.prefabId, item]));
   const inferred = inferOrchestrationItems(prompt, candidates);
   const explicitPrefabIds: string[] = [];
+  const hasFocusIntent = /(免打扰|勿扰|专注|会议)/.test(prompt);
+  const hasCareIntent = /(短信|微信|问候|关心|告诉|发给|发送).*(父母|爸妈|妈妈|爸爸|家人)|(?:父母|爸妈|妈妈|爸爸|家人).*(短信|微信|问候|关心|告诉|发送)/.test(prompt);
+  const hasSportsCountdownIntent = /(倒计时|观赛|比赛|开赛|苏超|世界杯|NBA)/i.test(prompt);
   if (/(天气|带伞|降雨|气温|温度)/.test(prompt)) explicitPrefabIds.push('weather.action_advice');
-  if (/(短信|微信|问候|关心|父母|爸妈|妈妈|爸爸|家人)/.test(prompt)) explicitPrefabIds.push('care.proactive_message');
-  if (/(免打扰|勿扰|专注|会议)/.test(prompt)) explicitPrefabIds.push('focus.dnd_session');
+  if (hasFocusIntent) explicitPrefabIds.push('focus.dnd_session');
+  if (hasCareIntent) explicitPrefabIds.push('care.proactive_message');
   if (/(日程|计划|安排|提醒)/.test(prompt)) explicitPrefabIds.push('generic.timeline_card');
+  if (hasSportsCountdownIntent) explicitPrefabIds.push(/(观赛|比赛|苏超|世界杯|NBA)/i.test(prompt) ? 'sports.watch_countdown' : 'time.countdown_card');
   if (/(付款|支付|账单|还款)/.test(prompt)) explicitPrefabIds.push('finance.bill_reminder');
   if (/(空调|灯|窗帘|设备|打开|关闭)/.test(prompt)) explicitPrefabIds.push('home.iot_control');
   for (const prefabId of explicitPrefabIds) {
