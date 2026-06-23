@@ -44,8 +44,11 @@ export class A2UIApp extends LitElement {
   @state() private loadError = '';
   @state() private promptText = '帮我订一张明天从上海到深圳的机票';
   @state() private apiBase = 'http://127.0.0.1:8787';
-  @state() private profileName = 'qwen05b_fast';
+  @state() private profileName = 'qwen35_2b_fast';
   @state() private profileOptions = [
+    'qwen35_2b_fast',
+    'qwen35_2b_planner',
+    'qwen35_2b_taskcard',
     'qwen05b_fast',
     'qwen05b_planner',
     'qwen05b_taskcard',
@@ -385,7 +388,7 @@ export class A2UIApp extends LitElement {
       if (names.length > 0) {
         this.profileOptions = names;
         if (!names.includes(this.profileName)) {
-          this.profileName = names.includes('qwen05b_fast') ? 'qwen05b_fast' : names[0];
+          this.profileName = names.includes('qwen35_2b_fast') ? 'qwen35_2b_fast' : names[0];
         }
       }
       this.promptStatus = 'Profiles reloaded from local API.';

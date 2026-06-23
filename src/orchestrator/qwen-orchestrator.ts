@@ -1,9 +1,10 @@
 import { z } from 'zod';
 import type { GeneratedA2UICase, RuntimeUsage } from '../inference/types';
 import { generateA2UI } from '../inference/generator';
-import { generatePrefab, type PrefabGenerationResult } from '../prefab/prefab-engine';
+import { generatePrefab, allowedToolsForPrefab, appendRunTrace, type PrefabGenerationResult } from '../prefab/prefab-engine';
 import { generateStructure, type UIStructureGenerationResult } from '../structure/structure-engine';
 import type { GenerationMetrics } from '../arkui/arkui-engine';
+import { resolveLocalOrchestratorProfile } from '../inference/local-profile';
 
 export interface QwenGateDecision {
   passed: boolean;
@@ -79,17 +80,19 @@ export async function generateQwenOrchestratorLocal(
   request: { id: string; prompt: string; profile?: string },
   options: { configPath?: string } = {}
 ): Promise<QwenOrchestratorCompareResult> {
+  const localProfile = resolveLocalOrchestratorProfile(request.profile);
   const qwenLocalResult = await generatePrefab(
     {
       id: request.id,
       prompt: request.prompt,
-      profile: 'qwen05b_orchestrator'
+      profile: localProfile
     },
     {
       configPath: options.configPath,
-      profileName: 'qwen05b_orchestrator',
+      profileName: localProfile,
       orchestrator: 'local-0.5b',
-      teacherTrace: false
+      teacherTrace: false,
+      allowCloudFallback: false
     }
   );
   const gateDecision = decideGate(qwenLocalResult, request.prompt);
@@ -116,22 +119,22 @@ export async function generateQwenOrchestratorFallback(
   },
   options: { configPath?: string } = {}
 ): Promise<QwenOrchestratorFallbackResult> {
-  const semanticPromise =
-    request.selectedRoute === 'glm_semantic'
-      ? generatePrefab(
-          {
-            id: `${request.id}.glm-semantic`,
-            prompt: request.prompt,
-            profile: 'glm51_orchestrator'
-          },
-          {
-            configPath: options.configPath,
-            profileName: 'glm51_orchestrator',
-            orchestrator: 'glm51',
-            teacherTrace: false
-          }
-        )
-      : undefined;
+  // GLM semantic now runs UNCONDITIONALLY with the full registry — no pre-classification,
+  // no top-K retrieval. GLM sees all 35 prefabs and picks/composes freely.
+  const semanticPromise = generatePrefab(
+    {
+      id: `${request.id}.glm-semantic`,
+      prompt: request.prompt,
+      profile: 'glm51_orchestrator'
+    },
+    {
+      configPath: options.configPath,
+      profileName: 'glm51_orchestrator',
+      orchestrator: 'glm51',
+      teacherTrace: false,
+      fullRegistry: true
+    }
+  );
   const structurePromise = generateStructure(
     {
       id: `${request.id}.glm-structure`,
@@ -146,7 +149,7 @@ export async function generateQwenOrchestratorFallback(
       prompt: request.prompt,
       profile: 'glm51_api'
     },
-    { configPath: options.configPath, repairAttempts: 0 }
+    { configPath: options.configPath, repairAttempts: 1 }
   );
 
   const [semanticSettled, structureSettled, a2uiSettled] = await Promise.allSettled([
@@ -162,6 +165,31 @@ export async function generateQwenOrchestratorFallback(
     glmStructure: errorIfRejected(structureSettled),
     glmA2UI: errorIfRejected(a2uiSettled)
   };
+  // Capture GLM structure + a2ui baseline traces for future training data (fire-and-forget).
+  const traceTs = new Date().toISOString();
+  if (glmStructureResult) {
+    void appendRunTrace('glm-structure.jsonl', {
+      timestamp: traceTs,
+      prompt: request.prompt,
+      profile: glmStructureResult.profile,
+      rawOutput: glmStructureResult.rawOutput,
+      structurePlan: glmStructureResult.structurePlan,
+      validationTrace: glmStructureResult.validationTrace,
+      usage: glmStructureResult.usage,
+      modelElapsedMs: glmStructureResult.modelElapsedMs
+    }).catch(() => undefined);
+  }
+  if (glmA2UIBaseline) {
+    void appendRunTrace('glm-a2ui.jsonl', {
+      timestamp: traceTs,
+      prompt: request.prompt,
+      a2ui: glmA2UIBaseline.a2ui,
+      generationError: glmA2UIBaseline.generationError,
+      rawOutput: glmA2UIBaseline.rawOutput,
+      validation: glmA2UIBaseline.validation,
+      generation: glmA2UIBaseline.generation
+    }).catch(() => undefined);
+  }
   const comparison = {
     glmSemantic: glmSemanticResult
       ? metricsFromPrefab(glmSemanticResult, 'fallback semantic')
@@ -220,7 +248,8 @@ export async function generateQwenOrchestratorCompare(
         configPath: options.configPath,
         profileName: 'glm51_orchestrator',
         orchestrator: 'glm51',
-        teacherTrace: false
+        teacherTrace: false,
+        fullRegistry: true
       }
     ),
     generateStructure(
@@ -237,7 +266,7 @@ export async function generateQwenOrchestratorCompare(
         prompt: request.prompt,
         profile: 'glm51_api'
       },
-      { configPath: options.configPath, repairAttempts: 0 }
+      { configPath: options.configPath, repairAttempts: 1 }
     )
   ]);
 
@@ -288,40 +317,91 @@ function mergeLocalAndFallback(
   };
 }
 
-function decideGate(result: PrefabGenerationResult, prompt: string): QwenGateDecision {
+/**
+ * Decide whether the local 0.5B orchestrator result is good enough to render
+ * directly without a GLM fallback.
+ *
+ * Recalibrated per the handoff spec: the model's self-reported confidence is a
+ * weak feature and must NOT have a veto. The pass decision is driven by a
+ * calibrated combination of (a) a valid, non-fallback local result, (b) a clean
+ * validator, (c) a specialized top-1 that clears the route threshold with a
+ * healthy retrieval margin, (d) acceptable slot coverage, (e) a legal tool
+ * binding, (f) a bounded (non-open-ended) task, and (g) no unguarded risky
+ * execution.
+ *
+ * Both the full 0.5B model path and the retriever fast-path are trusted local
+ * sources; only parse-repair and retriever-fallback are treated as weak.
+ */
+export function decideGate(result: PrefabGenerationResult, prompt: string): QwenGateDecision {
   const items = result.orchestrationPlan?.items ?? [];
   const avgConfidence = items.length
     ? items.reduce((sum, item) => sum + item.confidence, 0) / items.length
     : result.plan.confidence;
   const topScores = result.debug.candidates.slice(0, 2).map((item) => item.score);
   const margin = topScores.length >= 2 ? topScores[0] - topScores[1] : topScores[0] ?? 0;
+  const top1Score = topScores[0] ?? 0;
+  // Model confidence is kept as a weak, non-vetoing signal for reporting.
   const confidence = {
     intent: clamp(avgConfidence),
-    route: clamp(Math.max(result.plan.confidence, topScores[0] ?? 0)),
+    route: clamp(Math.max(result.plan.confidence, top1Score)),
     slots: clamp(slotCoverage(items)),
-    overall: clamp((avgConfidence + result.plan.confidence + (topScores[0] ?? 0) + slotCoverage(items)) / 4)
+    overall: clamp((avgConfidence + result.plan.confidence + top1Score + slotCoverage(items)) / 4)
   };
+
   const risky = isRisky(prompt);
+  const openEnded = isOpenEnded(prompt);
+
+  // A "trusted" local source: full model run, or a strong retriever fast-path.
+  // parse_repair / retriever_fallback are NOT trusted (degraded paths).
+  const trustedSource = result.debug.normalizedFrom === 'model' || result.debug.normalizedFrom === 'retriever_fast_path';
+  const hasParseError = Boolean(result.localOrchestratorTrace?.parseError);
+
+  // The primary item's prefab must appear among the retriever candidates — i.e.
+  // the model did not hallucinate a prefab outside the candidate set — and the
+  // selected tool must be a legal binding for that prefab (verified against the
+  // prefab's actual allowed-tools list, not just a loose "not generic" check).
+  const candidateIds = new Set(result.debug.candidates.map((item) => item.prefabId));
+  const primary = items[0];
+  const primaryInCandidates = primary ? candidateIds.has(primary.prefabId) : false;
+  const primaryIsGeneric = primary ? primary.prefabId.startsWith('generic.') : true;
+  const toolBindingLegal = primary ? allowedToolsForPrefab(primary.prefabId).includes(primary.selectedTool) : false;
+
+  // Calibrated route threshold. Generic primary needs a higher bar; a
+  // specialized primary can pass at a lower score because the specialized
+  // template + validator already constrain the output.
+  const routeThreshold = primaryIsGeneric ? 0.55 : 0.30;
+  const specializedTop1Score = !primaryIsGeneric && primaryInCandidates ? Math.max(top1Score, primary.confidence) : top1Score;
+
   const checks = [
     {
-      name: 'json_and_model',
-      passed: result.debug.normalizedFrom === 'model' && !result.localOrchestratorTrace?.parseError,
-      detail: result.localOrchestratorTrace?.parseError ?? result.debug.normalizedFrom
-    },
-    {
-      name: 'confidence',
-      passed: confidence.overall >= 0.68 && confidence.intent >= 0.65 && confidence.route >= 0.65 && confidence.slots >= 0.6,
-      detail: JSON.stringify(confidence)
-    },
-    {
-      name: 'retrieval_margin',
-      passed: margin >= 0.12,
-      detail: String(Number.isFinite(margin) ? margin.toFixed(3) : margin)
+      name: 'local_result_valid',
+      passed: trustedSource && !hasParseError && items.length > 0,
+      detail: hasParseError ? (result.localOrchestratorTrace?.parseError ?? 'parse_error') : result.debug.normalizedFrom
     },
     {
       name: 'validator',
       passed: !(result.validatorTrace?.fallbackRequired) && (result.validatorTrace?.errors.length ?? 0) === 0,
       detail: result.validatorTrace?.fallbackReason ?? 'ok'
+    },
+    {
+      name: 'specialized_top1_score',
+      passed: primaryInCandidates && !primaryIsGeneric && specializedTop1Score >= routeThreshold,
+      detail: `primary=${primary?.prefabId ?? 'none'} top1=${top1Score.toFixed(3)} threshold=${routeThreshold}`
+    },
+    {
+      name: 'retrieval_margin',
+      passed: margin >= 0.06,
+      detail: String(Number.isFinite(margin) ? margin.toFixed(3) : margin)
+    },
+    {
+      name: 'slot_coverage',
+      passed: confidence.slots >= 0.4,
+      detail: confidence.slots.toFixed(3)
+    },
+    {
+      name: 'tool_binding_legal',
+      passed: toolBindingLegal,
+      detail: primary ? `${primary.prefabId} -> ${primary.selectedTool}` : 'no primary'
     },
     {
       name: 'risk_confirmation',
@@ -330,15 +410,15 @@ function decideGate(result: PrefabGenerationResult, prompt: string): QwenGateDec
     },
     {
       name: 'not_open_ended',
-      passed: !isOpenEnded(prompt),
-      detail: isOpenEnded(prompt) ? 'open-ended prompt' : 'bounded task'
+      passed: !openEnded,
+      detail: openEnded ? 'open-ended prompt' : 'bounded task'
     }
   ];
   const passed = checks.every((item) => item.passed);
   return {
     passed,
     reason: passed ? 'qwen_high_confidence_direct' : checks.find((item) => !item.passed)?.name ?? 'unknown',
-    route: passed ? 'local_semantic' : isOpenEnded(prompt) ? 'glm_structure' : 'glm_semantic',
+    route: passed ? 'local_semantic' : openEnded ? 'glm_structure' : 'glm_semantic',
     confidence,
     checks
   };

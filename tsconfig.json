@@ -6,11 +6,13 @@
     "moduleResolution": "Bundler",
     "strict": true,
     "experimentalDecorators": true,
+    "jsx": "react-jsx",
     "skipLibCheck": true,
     "noEmit": true,
     "allowSyntheticDefaultImports": true,
     "esModuleInterop": true,
-    "lib": ["ES2022", "DOM", "DOM.Iterable"]
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "types": ["vite/client", "vitest/globals", "@testing-library/jest-dom"]
   },
   "include": ["src", "tools", "vite.config.ts"]
 }

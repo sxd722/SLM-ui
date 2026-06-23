@@ -22,6 +22,12 @@ const profileSchema = z.object({
   gpuLayers: z.number().int().nonnegative().optional(),
   estimatedParamsB: z.number().positive().optional(),
   estimatedRamGB: z.number().positive().optional(),
+  // Model-migration fields. generationTimeoutMs lets per-profile timeouts
+  // override the runtime default (e.g. 2B gets 45s vs 0.5B's 30s). modelFamily
+  // drives gate calibration; role disambiguates the profile's job.
+  generationTimeoutMs: z.number().int().positive().optional(),
+  modelFamily: z.enum(['qwen2.5', 'qwen3.5', 'gemma']).optional(),
+  role: z.enum(['raw', 'planner', 'task-card', 'prefab', 'orchestrator']).optional(),
   description: z.string().optional()
 });
 

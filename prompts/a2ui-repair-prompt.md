@@ -6,6 +6,8 @@ The corrected object must contain only these top-level keys: version, screen, st
 Every action must include `id`, `label`, and `kind`.
 Every card must include `id`, `type`, and `title`.
 
+If the error mentions "unterminated JSON" or the output was truncated, the previous output hit the token limit. In that case, REDUCE the output: keep at most 2-3 cards, use concise field/item labels, and drop verbose sample data. A short, complete, valid JSON is strictly better than a long, truncated one.
+
 Intent:
 {{intent}}
 

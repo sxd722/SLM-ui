@@ -1,0 +1,37 @@
+.card {
+  background:
+    radial-gradient(circle at 95% 4%, rgba(251, 113, 133, 0.26), transparent 40%),
+    radial-gradient(circle at 6% 96%, rgba(244, 63, 94, 0.2), transparent 42%),
+    linear-gradient(155deg, #4c0519, #881337 46%, #9f1239 80%, #831843);
+}
+.shell[data-size="tiny"] .card { background: linear-gradient(155deg, #4c0519, #9f1239); }
+
+.head { display: flex; align-items: center; gap: 11px; }
+.bag { display: grid; place-items: center; width: 42px; height: 42px; border-radius: 14px;
+  background: linear-gradient(135deg, rgba(251, 113, 133, 0.38), rgba(225, 29, 72, 0.24));
+  box-shadow: 0 8px 22px rgba(76, 5, 25, 0.5); color: #ffe4e6; }
+.head strong, .head span { display: block; }
+.head strong { font-size: 15px; color: #fff1f2; }
+.shell[data-size="tiny"] .head strong { font-size: 13px; }
+.head span { margin-top: 2px; font-size: 10px; color: #fecdd3; }
+
+.verdict { display: flex; align-items: center; gap: 12px; }
+.verdictIcon { display: grid; place-items: center; width: 44px; height: 44px; border-radius: 13px;
+  background: rgba(255, 255, 255, 0.08); color: #fecdd3; }
+.verdict b { display: block; font-size: 14px; color: #fff1f2; }
+.verdict p { margin: 4px 0 0; font-size: 10px; color: #ffe4e6; line-height: 1.45; }
+
+/* Unassessed skeleton bars — NO fake percentages. Each dimension shows a
+   neutral skeleton track until a real data provider exists. */
+.dimensions { display: grid; gap: 10px; margin-top: 14px; }
+.dimension { display: grid; gap: 5px; }
+.dimension label { display: flex; justify-content: space-between; font-size: 9px; color: #fecdd3; letter-spacing: .03em; }
+.track { position: relative; height: 6px; border-radius: 99px; background: rgba(255, 255, 255, 0.1); overflow: hidden; }
+.track::after { content: ''; position: absolute; inset: 0;
+  background: linear-gradient(90deg, transparent, rgba(251, 113, 133, 0.35), transparent);
+  transform: translateX(-100%); animation: shimmer 1.8s ease-in-out infinite; }
+.tag { align-self: start; padding: 3px 8px; border-radius: 99px; font-size: 9px; letter-spacing: .04em;
+  text-transform: uppercase; color: #fde68a; background: rgba(120, 53, 15, 0.32); border: 1px solid rgba(251, 191, 36, 0.3); }
+
+@keyframes shimmer { 100% { transform: translateX(100%); } }
+@media (prefers-reduced-motion: reduce) { .track::after { animation: none !important; } }

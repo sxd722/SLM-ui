@@ -1,0 +1,61 @@
+{
+  "$schema": "intent-rules.0.1",
+  "description": "Single source of truth for explicit intent overrides. Loaded by prefab-engine.resolveIntentPrefabIds (used by inferOrchestrationItems / mergeExplicitIntentItems) to deterministically route a prompt to prefabId(s), bypassing the 0.5B model for high-confidence keywords. ORDER MATTERS: rules are evaluated in array order and the first matching rule's prefabId becomes the primary item; later matches become supporting items. Put specific domain-verb rules BEFORE broad catch-alls (e.g. test mobility/home.iot/comm BEFORE weather, since 降温/下雨/温度 are overly broad). Rules with 'disambiguator' choose between candidate prefabs.",
+  "rules": [
+    { "id": "time_timer", "regex": "番茄钟|计时器|定个\\s*\\d+\\s*分钟|倒计时\\s*\\d+\\s*分钟|计时\\s*\\d+\\s*分钟|\\d+\\s*分钟的计时", "prefabId": "time.timer_quick" },
+    {
+      "id": "sports_countdown",
+      "regex": "观赛倒计时|世界杯.*倒计时|苏超.*倒计时|NBA.*倒计时|英超.*倒计时|中超.*倒计时|比赛.*倒计时|看球.*倒计时|生成.*观赛|生成.*世界杯|观赛.*卡片|世界杯.*观赛|苏超.*观赛|英超.*观赛|中超.*观赛",
+      "prefabId": "sports.watch_countdown"
+    },
+    {
+      "id": "event_countdown",
+      "regex": "(演唱会|演出|话剧|展览|发布会活动|会议).*(倒计时|开场|开始)|开场倒计时|演唱会.*倒计时|会议.*倒计时",
+      "prefabId": "event.countdown_card"
+    },
+    {
+      "id": "countdown",
+      "regex": "倒计时|距离.*还有|还有多久",
+      "disambiguator": {
+        "sportsRegex": "观赛|比赛|苏超|世界杯|NBA|英超|中超",
+        "sportsPrefabId": "sports.watch_countdown",
+        "defaultPrefabId": "time.countdown_card"
+      }
+    },
+    { "id": "time_alarm", "regex": "闹钟|叫我|叫醒|几点起|明早.*点|定时叫|起床铃", "prefabId": "time.alarm_set" },
+    { "id": "time_worldclock", "regex": "世界钟|时区|现在.*几点|伦敦.*几点|纽约.*几点|东京.*几点", "prefabId": "time.world_clock" },
+
+    { "id": "home_iot", "regex": "空调|灯|窗帘|(打开|关闭|调高|调低).*(空调|灯|窗帘|温度|设备)|回家模式|离家模式|睡眠模式", "prefabId": "home.iot_control" },
+    { "id": "finance_bill", "regex": "付款|支付|账单|还款|信用卡|花呗|房租", "prefabId": "finance.bill_reminder" },
+    { "id": "util_aa_split", "regex": "AA|AA分账|分账|平摊|大家分一下|几个人分|\\d+\\s*个人分|个人分\\s*\\d+", "prefabId": "util.aa_split" },
+    { "id": "util_unit_convert", "regex": "换算|等于多少|是多少|转成|公里.*英里|英里.*公里|摄氏.*华氏|华氏.*摄氏|斤.*磅|磅.*斤|公里.*米", "prefabId": "util.unit_convert" },
+    { "id": "util_qr", "regex": "扫这个码|扫码|二维码|扫一扫", "prefabId": "util.qr_action" },
+
+    { "id": "comm_share", "regex": "分享给|发给我|转发给|把这段发|转发.*家人|发给.*老婆|发给.*老公", "prefabId": "comm.share_card" },
+    { "id": "communication_reply_draft", "regex": "回复.*老板|回复.*客户|礼貌回复|写个.*回复|给.*写.*回复|帮我回复|回复今晚|回复会议", "prefabId": "communication.reply_draft" },
+    { "id": "comm_quick_reply", "regex": "快速回复|说收到|说没问题|稍后联系|回同事|收到|回一下客户", "prefabId": "comm.quick_reply_template" },
+    {
+      "id": "care_message",
+      "regex": "(短信|微信|问候|关心|告诉|发送).*(父母|爸妈|妈妈|老爸|爸爸|家人|朋友)|(父母|爸妈|妈妈|老爸|爸爸|家人|朋友).*(短信|微信|问候|关心|告诉|发送)|关心一下|提醒.*妈妈|提醒.*老爸|降温提醒妈妈",
+      "prefabId": "care.proactive_message"
+    },
+
+    { "id": "focus_dnd", "regex": "免打扰|勿扰|专注工作|深度工作|通知拦截|会议期间.*免打扰|只允许.*来电", "prefabId": "focus.dnd_session" },
+    { "id": "mobility_ride", "regex": "打车|叫车|网约车|出租车|去.*叫车|下雨.*打车", "prefabId": "mobility.ride_hailing" },
+    { "id": "product_comparison", "regex": "(比较|对比|哪台|哪款|更适合).*(Mac Studio|DGX Spark|AI Max|显卡|工作站|服务器)|(Mac Studio|DGX Spark|AI Max).*(比较|对比|哪台|哪款|更适合)|(比较|对比).*(Mac Studio|DGX Spark|AI Max)|本地大模型.*(比较|哪台|哪款|更适合)|(比较|对比).*(显存|算力|内存带宽)", "prefabId": "product.comparison_matrix" },
+    { "id": "shopping_decision", "regex": "购物|商品|比价|买不买|值得买|降价.*买|对比.*款|比较.*款", "prefabId": "shopping.price_decision" },
+    { "id": "media_playback", "regex": "耳机|AirPods|播放音乐|放一首歌|音乐控制|歌单|播客|音量|暂停播放|继续听|下一首", "prefabId": "media.headphone_music" },
+    { "id": "sports_live", "regex": "比分|赛程|赛况|实时.*比赛|比赛.*比分|NBA.*比分|世界杯.*赛程|比赛实时|实时卡片|NBA.*实时|实时伴随|伴随", "prefabId": "sports.live_companion" },
+
+    { "id": "health_medication", "regex": "吃药|服药|该吃药了|提醒.*药|药物|感冒药|降压药|维生素", "prefabId": "health.medication_reminder" },
+    { "id": "health_water", "regex": "喝水|喝了.*水|记.*水|今天.*喝.*杯|饮水", "prefabId": "health.water_log" },
+    { "id": "health_workout", "regex": "运动|健身|跑步|步数|锻炼|打卡.*运动|走了.*步", "prefabId": "health.workout_log" },
+
+    { "id": "security_alert", "regex": "异地登录|账号安全|权限异常|改密码|冻结|安全提醒|隐私", "prefabId": "security.privacy_alert" },
+    { "id": "device_governance", "regex": "电量低|省电|存储空间|清理缓存|屏幕使用太久|内存不足", "prefabId": "device.system_governance" },
+    { "id": "checklist_prep", "regex": "准备清单|准备事项|出差前.*准备|考试前.*准备|马拉松.*准备", "prefabId": "checklist.preparation" },
+
+    { "id": "weather_action", "regex": "天气|带伞|降雨|下雨|气温|温度|降温|穿衣|会下雨", "prefabId": "weather.action_advice" },
+    { "id": "timeline_plan", "regex": "日程|计划|安排|行程|路线|项目时间线", "prefabId": "generic.timeline_card" }
+  ]
+}

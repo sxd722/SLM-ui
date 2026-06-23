@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import path from 'node:path';
+import fs from 'node:fs';
 import { mkdir, appendFile } from 'node:fs/promises';
 import { loadModelConfig } from '../inference/config';
 import { extractFirstJsonObject, safeJsonParse } from '../inference/json-extractor';
@@ -8,6 +9,10 @@ import { OllamaRuntime } from '../inference/ollama-runtime';
 import { OpenAICompatibleRuntime } from '../inference/openai-compatible-runtime';
 import type { InferenceRuntime } from '../inference/runtime';
 import type { GenerationRequest, ModelProfile, RuntimeUsage } from '../inference/types';
+import { normalizeIntentFrame } from '../content-planner/intent-frame';
+import { createAppFunctionRegistry } from '../content-planner/appfunction-registry';
+import { createLocalProductProvider } from '../content-planner/local-product-provider';
+import { planPrefabContent } from '../content-planner/content-planner';
 
 export type BundleId = 'single_card' | 'card_with_confirm' | 'dashboard_stack' | 'timeline_flow' | 'form_then_result';
 export type PrefabSize = 'tiny' | 'medium' | 'large';
@@ -21,6 +26,24 @@ export interface PrefabRenderPlan {
   confidence: number;
   slots: Record<string, string>;
   dataHints: Record<string, string>;
+}
+
+export interface RenderConfig {
+  tone: string;
+  fields: string[];
+  fieldLabels?: Record<string, string>;
+  note?: string;
+  actions?: string[];
+  list?: string[];
+}
+
+export interface ContentContract {
+  requiredProviderType: string;
+  subjectRole: string;
+  defaultFieldRoles: string[];
+  minSubjects: number;
+  minFields: number;
+  maxFields: number;
 }
 
 export interface PrefabDefinition {
@@ -38,6 +61,8 @@ export interface PrefabDefinition {
   uiIntentTags: string[];
   dataNeeds: string[];
   riskLevel: 'low' | 'medium' | 'high';
+  renderConfig?: RenderConfig;
+  contentContract?: ContentContract;
 }
 
 export interface PrefabCandidate {
@@ -70,6 +95,9 @@ export interface QueryFacets {
 
 export type ToolName =
   | 'time.resolveCountdownTarget'
+  | 'time.prepareAlarm'
+  | 'time.startTimer'
+  | 'time.lookupWorldClock'
   | 'weather.getForecast'
   | 'message.composeGreeting'
   | 'communication.prepareSendConfirmation'
@@ -78,13 +106,21 @@ export type ToolName =
   | 'sports.getLiveContext'
   | 'media.preparePlayback'
   | 'health.prepareSleepNudge'
+  | 'health.prepareMedicationReminder'
+  | 'health.logWaterIntake'
+  | 'health.logWorkout'
   | 'focus.prepareDndSession'
   | 'iot.prepareDeviceCommand'
   | 'shopping.prepareDecision'
   | 'finance.prepareBillReminder'
   | 'communication.prepareReplyDraft'
+  | 'communication.prepareQuickReply'
+  | 'communication.prepareShareCard'
   | 'security.prepareSafetyChecklist'
   | 'checklist.prepareItems'
+  | 'util.calculateAaSplit'
+  | 'util.convertUnit'
+  | 'util.prepareQrAction'
   | 'generic.prepareCard';
 
 export interface ToolDefinition {
@@ -152,6 +188,11 @@ export interface ToolCallResult {
   missing: string[];
   elapsedMs: number;
   requiresConfirmation: boolean;
+  simulation: {
+    enabled: true;
+    state: 'preview' | 'draft' | 'confirmation' | 'simulated_complete';
+    disclaimer: string;
+  };
 }
 
 export interface PrefabGenerationResult {
@@ -181,6 +222,12 @@ export interface PrefabGenerationResult {
   toolBindings?: OrchestrationItem[];
   toolResults?: ToolCallResult[];
   teacherTrace?: TeacherTrace;
+  // Capability-aware content planning. Attached only for prefabs that declare a
+  // contentContract; absent (undefined) for legacy prefabs so old renderers and
+  // A2UI/structure baselines keep working unchanged.
+  contentPlans?: unknown[];
+  contentData?: unknown[];
+  contentPlannerTrace?: unknown[];
   debug: {
     routeMarkdown: string;
     backend?: string;
@@ -229,6 +276,7 @@ export const prefabChatSchema = z.object({
 });
 
 export const prefabToolCallSchema = z.object({
+  actionId: z.string().min(1).optional(),
   toolName: z.string().min(1),
   prefabId: z.string().min(1),
   slots: z.record(z.string()).optional(),
@@ -250,6 +298,166 @@ const retrievalHealth: PrefabRetrievalHealth = {
   prefabEmbeddingCount: 0
 };
 
+interface RegistryEntryJson extends PrefabDefinition {
+  tags?: Partial<Pick<PrefabDefinition, 'domainTags' | 'taskTags' | 'uiIntentTags' | 'dataNeeds'>>;
+}
+
+interface IntentRule {
+  id: string;
+  regex: string;
+  prefabId?: string;
+  disambiguator?: {
+    sportsRegex: string;
+    sportsPrefabId: string;
+    defaultPrefabId: string;
+  };
+}
+
+interface DomainVocab {
+  domains: Array<{ tag: string; regex: string }>;
+  tasks: Array<{ tag: string; regex: string }>;
+  uiIntents: Array<{ tag: string; regex: string }>;
+  promptClasses?: Record<string, { regex: string; description?: string }>;
+}
+
+const prefabsDataDir = path.resolve(process.cwd(), 'data', 'prefabs');
+
+interface PrefabFileLoadStatus {
+  name: string;
+  source: 'json' | 'missing' | 'error';
+  error?: string;
+}
+
+const prefabFileLoadStatus: PrefabFileLoadStatus[] = [];
+
+function readPrefabsJson<T>(name: string): T | undefined {
+  try {
+    const filePath = path.join(prefabsDataDir, name);
+    if (!fs.existsSync(filePath)) {
+      prefabFileLoadStatus.push({ name, source: 'missing' });
+      return undefined;
+    }
+    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8')) as T;
+    prefabFileLoadStatus.push({ name, source: 'json' });
+    return parsed;
+  } catch (error) {
+    prefabFileLoadStatus.push({ name, source: 'error', error: (error as Error).message });
+    return undefined;
+  }
+}
+
+export interface RegistryHealth {
+  registrySource: 'json' | 'fallback';
+  prefabCount: number;
+  baseCount: number;
+  additionsCount: number;
+  intentRuleCount: number;
+  domainCount: number;
+  taskCount: number;
+  files: PrefabFileLoadStatus[];
+}
+
+export function registryHealth(): RegistryHealth {
+  return {
+    registrySource: registryFromJson.length > 0 ? 'json' : 'fallback',
+    prefabCount: registry.length,
+    baseCount: baseLoadedCount,
+    additionsCount: additionsLoadedCount,
+    intentRuleCount: intentRules.length,
+    domainCount: domainVocab?.domains.length ?? 0,
+    taskCount: domainVocab?.tasks.length ?? 0,
+    files: prefabFileLoadStatus
+  };
+}
+
+const domainVocab: DomainVocab | undefined = readPrefabsJson<DomainVocab>('domain-vocab.json');
+const intentRules: IntentRule[] = readPrefabsJson<{ rules: IntentRule[] }>('intent-rules.json')?.rules ?? [];
+
+function normalizeRegistryEntry(entry: RegistryEntryJson): PrefabDefinition {
+  return {
+    intentId: entry.intentId,
+    prefabId: entry.prefabId,
+    title: entry.title,
+    description: entry.description,
+    bundleId: entry.bundleId,
+    requiredSlots: entry.requiredSlots,
+    optionalSlots: entry.optionalSlots,
+    examples: entry.examples,
+    keywords: entry.keywords,
+    riskLevel: entry.riskLevel,
+    domainTags: entry.tags?.domainTags ?? ['generic'],
+    taskTags: entry.tags?.taskTags ?? [],
+    uiIntentTags: entry.tags?.uiIntentTags ?? ['card'],
+    dataNeeds: entry.tags?.dataNeeds ?? ['user_context'],
+    renderConfig: entry.renderConfig,
+    contentContract: entry.contentContract
+  };
+}
+
+function loadRegistryFromJson(): { entries: PrefabDefinition[]; baseCount: number; additionsCount: number } {
+  const base = readPrefabsJson<{ prefabs: RegistryEntryJson[] }>('registry-base.json');
+  const additions = readPrefabsJson<{ prefabs: RegistryEntryJson[] }>('registry-additions.json');
+  const baseCount = base?.prefabs?.length ?? 0;
+  const additionsCount = additions?.prefabs?.length ?? 0;
+  const entries: PrefabDefinition[] = [];
+  if (base?.prefabs) entries.push(...base.prefabs.map(normalizeRegistryEntry));
+  if (additions?.prefabs) entries.push(...additions.prefabs.map(normalizeRegistryEntry));
+  return { entries, baseCount, additionsCount };
+}
+
+const registryFromJsonResult = loadRegistryFromJson();
+const registryFromJson = registryFromJsonResult.entries;
+const additionsLoadedCount = registryFromJsonResult.additionsCount;
+const baseLoadedCount = registryFromJsonResult.baseCount;
+
+/**
+ * Surface registry-loading problems loudly instead of silently degrading.
+ * A missing/failed registry JSON means intent matching falls back to the tiny
+ * built-in set, which looks like "the model/retriever is broken" but is really
+ * a startup-path problem (wrong cwd, missing data/, corrupted file). Warn once
+ * so the operator sees the real cause in the console.
+ */
+function warnRegistryFallback(): void {
+  const missing = prefabFileLoadStatus.filter((item) => item.source === 'missing' || item.source === 'error');
+  if (missing.length === 0) return;
+  console.warn(
+    `[prefab-engine] registry JSON missing/failed in ${prefabsDataDir} — using built-in fallback. ` +
+      `Check the data/prefabs directory is present relative to the process cwd. ` +
+      `Affected: ${missing.map((item) => `${item.name}(${item.source})`).join(', ')}.`
+  );
+}
+// Also warn at load time when ANY key file failed, even if the registry
+// partially loaded (silent degradation is the failure mode this guards).
+warnRegistryFallback();
+
+function compiledDomainRegexes(): Array<{ kind: 'domain' | 'task' | 'ui'; tag: string; re: RegExp }> {
+  if (!domainVocab) return [];
+  const out: Array<{ kind: 'domain' | 'task' | 'ui'; tag: string; re: RegExp }> = [];
+  for (const item of domainVocab.domains) out.push({ kind: 'domain', tag: item.tag, re: new RegExp(item.regex, 'i') });
+  for (const item of domainVocab.tasks) out.push({ kind: 'task', tag: item.tag, re: new RegExp(item.regex, 'i') });
+  for (const item of domainVocab.uiIntents) out.push({ kind: 'ui', tag: item.tag, re: new RegExp(item.regex, 'i') });
+  return out;
+}
+
+const facetRegexBank = compiledDomainRegexes();
+
+function compiledIntentRules(): Array<{ id: string; re: RegExp; prefabId?: string; disambiguator?: { sportsRe: RegExp; sportsPrefabId: string; defaultPrefabId: string } }> {
+  return intentRules.map((rule) => ({
+    id: rule.id,
+    re: new RegExp(rule.regex, 'i'),
+    prefabId: rule.prefabId,
+    disambiguator: rule.disambiguator
+      ? {
+          sportsRe: new RegExp(rule.disambiguator.sportsRegex, 'i'),
+          sportsPrefabId: rule.disambiguator.sportsPrefabId,
+          defaultPrefabId: rule.disambiguator.defaultPrefabId
+        }
+      : undefined
+  }));
+}
+
+const intentRuleBank = compiledIntentRules();
+
 export const toolRegistry: ToolDefinition[] = [
   tool('time.resolveCountdownTarget', 'Resolve user-provided countdown target time without inventing dates.', ['eventName'], 'low', false),
   tool('weather.getForecast', 'Prepare a weather data request. Mock mode never invents weather facts.', ['city'], 'low', false),
@@ -267,73 +475,125 @@ export const toolRegistry: ToolDefinition[] = [
   tool('communication.prepareReplyDraft', 'Prepare a reply draft for user confirmation.', ['recipient', 'topic'], 'medium', true),
   tool('security.prepareSafetyChecklist', 'Prepare a security checklist, never change account state.', ['issue'], 'high', true),
   tool('checklist.prepareItems', 'Prepare a checklist scaffold from user context.', ['eventName'], 'low', false),
+  tool('time.prepareAlarm', 'Prepare an alarm confirmation; never modify system alarms without user confirm.', ['alarmTime'], 'low', true),
+  tool('time.startTimer', 'Start a local countdown timer for the given duration.', ['duration'], 'low', false),
+  tool('time.lookupWorldClock', 'Look up the current time in another timezone; missing data shows placeholder.', ['city'], 'low', false),
+  tool('health.prepareMedicationReminder', 'Prepare a non-medical medication reminder for confirmation.', ['medicationName'], 'medium', true),
+  tool('health.logWaterIntake', 'Record a local water-intake entry and show progress.', ['amount'], 'low', false),
+  tool('health.logWorkout', 'Record a local workout entry and show summary.', ['activity'], 'low', false),
+  tool('communication.prepareQuickReply', 'Draft a quick-reply template for user confirmation before sending.', ['recipient'], 'medium', true),
+  tool('communication.prepareShareCard', 'Wrap content into a share confirmation card; never auto-send.', ['recipient'], 'medium', true),
+  tool('util.calculateAaSplit', 'Locally compute per-person split amount; no external data.', ['totalAmount'], 'low', false),
+  tool('util.convertUnit', 'Locally convert length/weight/temperature units; FX shows placeholder when missing.', ['expression'], 'low', false),
+  tool('util.prepareQrAction', 'Prepare a QR-code action confirmation; never auto-navigate or auto-pay.', ['qrTarget'], 'medium', true),
   tool('generic.prepareCard', 'Prepare generic card placeholder data.', ['topic'], 'low', false)
 ];
 
-export const registry: PrefabDefinition[] = [
-  prefab('time.countdown', 'time.countdown_card', '倒计时卡片', '为日期、考试、发布、纪念日等事件生成倒计时卡片；没有目标时间时显示待补充。', 'single_card', ['eventName'], ['targetDate', 'targetTime'], ['给6月28日马拉松做一个倒计时', '产品发布会倒计时', '明天考试倒计时'], ['倒计时', '计时', '距离', '还有多久', '发布会', '考试', '纪念日'], 'low', {
-    domainTags: ['time', 'event'],
-    taskTags: ['countdown'],
-    uiIntentTags: ['single_card', 'countdown'],
-    dataNeeds: ['user_context']
-  }),
-  prefab('event.countdown', 'event.countdown_card', '活动倒计时', '为演出、比赛、会议、发布等活动生成观赛/参与倒计时卡片。', 'single_card', ['eventName'], ['targetDate', 'venue'], ['演唱会开场倒计时', '明天会议倒计时', '活动开始前提醒我'], ['活动', '演唱会', '会议', '比赛', '开场', '开始', '倒计时', '观赛'], 'low', {
-    domainTags: ['event'],
-    taskTags: ['countdown', 'reminder'],
-    uiIntentTags: ['single_card', 'countdown'],
-    dataNeeds: ['user_context']
-  }),
-  prefab('sports.watch.countdown', 'sports.watch_countdown', '观赛倒计时', '为体育赛事、联赛、球队比赛生成观赛倒计时；不伪造开赛时间或比分。', 'single_card', ['eventName'], ['targetDate', 'leagueName', 'homeTeam', 'awayTeam'], ['生成一场苏超观赛倒计时', '世界杯观赛倒计时', '湖人勇士比赛开始倒计时'], ['苏超', '英超', '中超', '世界杯', 'NBA', '观赛', '看球', '比赛', '联赛', '足球', '篮球', '倒计时', '开赛'], 'low', {
-    domainTags: ['sports', 'event'],
-    taskTags: ['countdown'],
-    uiIntentTags: ['single_card', 'countdown'],
-    dataNeeds: ['user_context']
-  }),
-  prefab('care.proactive.message', 'care.proactive_message', '主动关怀消息', '天气、健康、出行异常时生成一条待确认的关怀消息。', 'card_with_confirm', ['target', 'reason'], ['channel', 'messageTone'], ['天气突然降温提醒妈妈', '暴雨给家人发微信提醒', '帮我关心一下朋友别忘带伞'], ['关怀', '亲人', '家人', '妈妈', '老妈', '朋友', '提醒', '微信', '短信', '降温', '暴雨'], 'medium'),
-  prefab('mobility.ride.hailing', 'mobility.ride_hailing', '打车出行建议', '根据目的地和出行原因展示叫车确认卡；没有真实运力数据时显示待接入状态。', 'card_with_confirm', ['destination'], ['origin', 'reason'], ['下雨了帮我打车去公司', '去机场叫车', '帮我生成打车卡片'], ['打车', '叫车', '网约车', '出租车', '公司', '机场', '目的地', '下雨'], 'high'),
-  prefab('device.system.governance', 'device.system_governance', '系统治理建议', '电量、存储、网络、隐私等设备问题的一键治理确认卡。', 'card_with_confirm', ['issue'], ['severity', 'suggestionAction'], ['电量低开启省电', '存储空间不足清理缓存', '屏幕使用太久提醒休息'], ['电量', '省电', '存储', '内存', '清理', '屏幕', '网络', '隐私', '设备'], 'medium'),
-  prefab('sports.live.companion', 'sports.live_companion', '赛事实时伴随', '展示赛事、球队和实时数据缺失态；不伪造比分。', 'dashboard_stack', ['matchName'], ['homeTeam', 'awayTeam'], ['湖人勇士比分', 'NBA比赛实时卡片', '世界杯赛程伴随'], ['比赛', '比分', 'NBA', '足球', '篮球', '赛程', '湖人', '勇士'], 'low'),
-  prefab('media.audio.play', 'media.headphone_music', '耳机音乐控制', '耳机连接后展示音乐控制卡；仅展示用户给出的歌曲和设备。', 'single_card', ['deviceName'], ['songName', 'artist', 'playState'], ['AirPods连接后播放音乐', '耳机连接放一首歌', '播放Blinding Lights'], ['耳机', 'AirPods', '音乐', '播放', '歌曲', '暂停', '音量'], 'low'),
-  prefab('health.sleep.nudge', 'health.sleep_nudge', '睡眠健康提醒', '展示睡眠不足提醒和助眠确认，不生成医疗结论。', 'card_with_confirm', ['sleepHours'], ['suggestion', 'targetBedtime'], ['昨晚只睡了5小时提醒早睡', '睡眠不足生成助眠卡片'], ['睡眠', '早睡', '助眠', '休息', '熬夜', '健康'], 'medium'),
-  prefab('focus.dnd.start', 'focus.dnd_session', '日程免打扰', '根据会议或深度工作日程生成免打扰状态卡。', 'single_card', ['eventName'], ['duration', 'allowedContacts'], ['会议期间打开免打扰', '架构评审会1小时免打扰', '深度工作勿扰'], ['免打扰', '会议', '日程', '专注', '勿扰', '拦截', '通知'], 'medium'),
-  prefab('weather.action', 'weather.action_advice', '天气行动建议', '基于城市、日期和用户目标展示天气数据源缺失态与行动建议入口。', 'dashboard_stack', ['city'], ['date', 'action'], ['上海今天带伞吗', '明天北京天气行动卡', '降温提醒穿衣'], ['天气', '温度', '降雨', '带伞', '气温', '穿衣', '城市'], 'low'),
-  prefab('home.iot.control', 'home.iot_control', '智能家居控制', '空调、灯、窗帘等设备控制确认卡；不直接执行真实设备动作。', 'card_with_confirm', ['deviceName', 'action'], ['room'], ['回家前打开空调', '关闭客厅灯', '调高卧室温度'], ['空调', '灯', '窗帘', '家居', '打开', '关闭', '温度', '房间'], 'high'),
-  prefab('shopping.decision', 'shopping.price_decision', '购物决策', '商品、预算、比较维度和购买确认；无实时价格时显示数据源缺失。', 'dashboard_stack', ['product'], ['budget', 'criteria'], ['耳机降价了买不买', '对比两款手机', '帮我判断这个商品值得买吗'], ['购物', '商品', '买', '比价', '价格', '预算', '优惠', '值得'], 'medium'),
-  prefab('finance.bill.reminder', 'finance.bill_reminder', '账单提醒', '账单到期、金额和风险提醒；资金动作必须确认。', 'card_with_confirm', ['billName'], ['amount', 'dueDate'], ['信用卡账单快到期', '提醒我还花呗', '房租到期提醒'], ['账单', '信用卡', '还款', '到期', '金额', '房租', '花呗'], 'high'),
-  prefab('communication.reply.draft', 'communication.reply_draft', '回复草稿', '为消息生成待确认回复草稿，用户确认前不发送。', 'form_then_result', ['recipient', 'topic'], ['tone', 'channel'], ['帮我回复老板今晚会议', '给客户写个确认回复', '礼貌回复朋友'], ['回复', '老板', '客户', '消息', '草稿', '微信', '邮件', '语气'], 'medium'),
-  prefab('security.privacy.alert', 'security.privacy_alert', '安全隐私提醒', '异地登录、权限风险、改密冻结等安全建议。', 'card_with_confirm', ['issue'], ['account', 'deviceName'], ['发现异地登录怎么办', '账号安全提醒', '应用权限异常'], ['安全', '隐私', '登录', '异地', '账号', '密码', '权限', '冻结'], 'high'),
-  prefab('checklist.preparation', 'checklist.preparation', '准备清单', '为考试、马拉松、旅行、会议等生成待办清单结构。', 'timeline_flow', ['eventName'], ['targetDate'], ['明天马拉松准备清单', '出差前准备事项', '考试前要准备什么'], ['清单', '准备', '待办', '马拉松', '考试', '出差', '旅行'], 'low'),
-  prefab('generic.status', 'generic.status_card', '通用状态卡', '展示一个状态、原因和下一步。', 'single_card', ['topic'], ['status'], ['帮我生成状态卡', '展示当前进展'], ['状态', '进展', '概览'], 'low'),
-  prefab('generic.action', 'generic.action_card', '通用行动卡', '展示目标、行动和确认按钮。', 'card_with_confirm', ['action'], ['target'], ['帮我做一个操作卡片', '生成一个一键处理入口'], ['操作', '行动', '一键', '处理'], 'medium'),
-  prefab('generic.form', 'generic.form_card', '通用表单卡', '收集用户需要补充的信息。', 'form_then_result', ['topic'], ['field'], ['做一个登记表单', '收集报名信息'], ['表单', '登记', '收集', '填写', '报名'], 'low'),
-  prefab('generic.comparison', 'generic.comparison_card', '通用对比卡', '对比多个候选项；无数据时提示需提供候选。', 'dashboard_stack', ['topic'], ['criteria'], ['帮我对比两个方案', '比较不同选择'], ['对比', '比较', '方案', '选择'], 'low'),
-  prefab('generic.timeline', 'generic.timeline_card', '通用时间线卡', '展示事件进度或计划安排。', 'timeline_flow', ['eventName'], ['targetDate'], ['做一个项目时间线', '安排今天的计划'], ['时间线', '计划', '安排', '流程'], 'low'),
-  prefab('generic.dashboard', 'generic.dashboard_card', '通用仪表盘', '聚合多个指标；缺数据时显示待接入。', 'dashboard_stack', ['topic'], ['metric'], ['生成一个仪表盘', '做一个概览面板'], ['仪表盘', '面板', '概览', '指标'], 'low'),
-  prefab('generic.clarify', 'generic.clarify_card', '需求澄清', '当无法确定需求时，请用户补充目标、数据和动作。', 'form_then_result', ['topic'], [], ['我想做个东西', '帮我弄一下'], ['帮助', '生成', '卡片', '界面'], 'low')
-];
+export const registry: PrefabDefinition[] = registryFromJson.length > 0
+  ? registryFromJson
+  : (warnRegistryFallback(), [
+      prefab('time.countdown', 'time.countdown_card', '倒计时卡片', '为日期、考试、发布、纪念日等事件生成倒计时卡片；没有目标时间时显示待补充。', 'single_card', ['eventName'], ['targetDate', 'targetTime'], ['给6月28日马拉松做一个倒计时', '产品发布会倒计时', '明天考试倒计时'], ['倒计时', '计时', '距离', '还有多久', '发布会', '考试', '纪念日'], 'low', {
+        domainTags: ['time', 'event'],
+        taskTags: ['countdown'],
+        uiIntentTags: ['single_card', 'countdown'],
+        dataNeeds: ['user_context']
+      }),
+      prefab('event.countdown', 'event.countdown_card', '活动倒计时', '为演出、比赛、会议、发布等活动生成观赛/参与倒计时卡片。', 'single_card', ['eventName'], ['targetDate', 'venue'], ['演唱会开场倒计时', '明天会议倒计时', '活动开始前提醒我'], ['活动', '演唱会', '会议', '比赛', '开场', '开始', '倒计时', '观赛'], 'low', {
+        domainTags: ['event'],
+        taskTags: ['countdown', 'reminder'],
+        uiIntentTags: ['single_card', 'countdown'],
+        dataNeeds: ['user_context']
+      }),
+      prefab('sports.watch.countdown', 'sports.watch_countdown', '观赛倒计时', '为体育赛事、联赛、球队比赛生成观赛倒计时；不伪造开赛时间或比分。', 'single_card', ['eventName'], ['targetDate', 'leagueName', 'homeTeam', 'awayTeam'], ['生成一场苏超观赛倒计时', '世界杯观赛倒计时', '湖人勇士比赛开始倒计时'], ['苏超', '英超', '中超', '世界杯', 'NBA', '观赛', '看球', '比赛', '联赛', '足球', '篮球', '倒计时', '开赛'], 'low', {
+        domainTags: ['sports', 'event'],
+        taskTags: ['countdown'],
+        uiIntentTags: ['single_card', 'countdown'],
+        dataNeeds: ['user_context']
+      }),
+      prefab('care.proactive.message', 'care.proactive_message', '主动关怀消息', '天气、健康、出行异常时生成一条待确认的关怀消息。', 'card_with_confirm', ['target', 'reason'], ['channel', 'messageTone'], ['天气突然降温提醒妈妈', '暴雨给家人发微信提醒', '帮我关心一下朋友别忘带伞'], ['关怀', '亲人', '家人', '妈妈', '老妈', '朋友', '提醒', '微信', '短信', '降温', '暴雨'], 'medium'),
+      prefab('mobility.ride.hailing', 'mobility.ride_hailing', '打车出行建议', '根据目的地和出行原因展示叫车确认卡；没有真实运力数据时显示待接入状态。', 'card_with_confirm', ['destination'], ['origin', 'reason'], ['下雨了帮我打车去公司', '去机场叫车', '帮我生成打车卡片'], ['打车', '叫车', '网约车', '出租车', '公司', '机场', '目的地', '下雨'], 'high'),
+      prefab('device.system.governance', 'device.system_governance', '系统治理建议', '电量、存储、网络、隐私等设备问题的一键治理确认卡。', 'card_with_confirm', ['issue'], ['severity', 'suggestionAction'], ['电量低开启省电', '存储空间不足清理缓存', '屏幕使用太久提醒休息'], ['电量', '省电', '存储', '内存', '清理', '屏幕', '网络', '隐私', '设备'], 'medium'),
+      prefab('sports.live.companion', 'sports.live_companion', '赛事实时伴随', '展示赛事、球队和实时数据缺失态；不伪造比分。', 'dashboard_stack', ['matchName'], ['homeTeam', 'awayTeam'], ['湖人勇士比分', 'NBA比赛实时卡片', '世界杯赛程伴随'], ['比赛', '比分', 'NBA', '足球', '篮球', '赛程', '湖人', '勇士'], 'low'),
+      prefab('media.audio.play', 'media.headphone_music', '耳机音乐控制', '耳机连接后展示音乐控制卡；仅展示用户给出的歌曲和设备。', 'single_card', ['deviceName'], ['songName', 'artist', 'playState'], ['AirPods连接后播放音乐', '耳机连接放一首歌', '播放Blinding Lights'], ['耳机', 'AirPods', '音乐', '播放', '歌曲', '暂停', '音量'], 'low'),
+      prefab('health.sleep.nudge', 'health.sleep_nudge', '睡眠健康提醒', '展示睡眠不足提醒和助眠确认，不生成医疗结论。', 'card_with_confirm', ['sleepHours'], ['suggestion', 'targetBedtime'], ['昨晚只睡了5小时提醒早睡', '睡眠不足生成助眠卡片'], ['睡眠', '早睡', '助眠', '休息', '熬夜', '健康'], 'medium'),
+      prefab('focus.dnd.start', 'focus.dnd_session', '日程免打扰', '根据会议或深度工作日程生成免打扰状态卡。', 'single_card', ['eventName'], ['duration', 'allowedContacts'], ['会议期间打开免打扰', '架构评审会1小时免打扰', '深度工作勿扰'], ['免打扰', '会议', '日程', '专注', '勿扰', '拦截', '通知'], 'medium'),
+      prefab('weather.action', 'weather.action_advice', '天气行动建议', '基于城市、日期和用户目标展示天气数据源缺失态与行动建议入口。', 'dashboard_stack', ['city'], ['date', 'action'], ['上海今天带伞吗', '明天北京天气行动卡', '降温提醒穿衣'], ['天气', '温度', '降雨', '带伞', '气温', '穿衣', '城市'], 'low'),
+      prefab('home.iot.control', 'home.iot_control', '智能家居控制', '空调、灯、窗帘等设备控制确认卡；不直接执行真实设备动作。', 'card_with_confirm', ['deviceName', 'action'], ['room'], ['回家前打开空调', '关闭客厅灯', '调高卧室温度'], ['空调', '灯', '窗帘', '家居', '打开', '关闭', '温度', '房间'], 'high'),
+      prefab('shopping.decision', 'shopping.price_decision', '购物决策', '商品、预算、比较维度和购买确认；无实时价格时显示数据源缺失。', 'dashboard_stack', ['product'], ['budget', 'criteria'], ['耳机降价了买不买', '对比两款手机', '帮我判断这个商品值得买吗'], ['购物', '商品', '买', '比价', '价格', '预算', '优惠', '值得'], 'medium'),
+      prefab('finance.bill.reminder', 'finance.bill_reminder', '账单提醒', '账单到期、金额和风险提醒；资金动作必须确认。', 'card_with_confirm', ['billName'], ['amount', 'dueDate'], ['信用卡账单快到期', '提醒我还花呗', '房租到期提醒'], ['账单', '信用卡', '还款', '到期', '金额', '房租', '花呗'], 'high'),
+      prefab('communication.reply.draft', 'communication.reply_draft', '回复草稿', '为消息生成待确认回复草稿，用户确认前不发送。', 'form_then_result', ['recipient', 'topic'], ['tone', 'channel'], ['帮我回复老板今晚会议', '给客户写个确认回复', '礼貌回复朋友'], ['回复', '老板', '客户', '消息', '草稿', '微信', '邮件', '语气'], 'medium'),
+      prefab('security.privacy.alert', 'security.privacy_alert', '安全隐私提醒', '异地登录、权限风险、改密冻结等安全建议。', 'card_with_confirm', ['issue'], ['account', 'deviceName'], ['发现异地登录怎么办', '账号安全提醒', '应用权限异常'], ['安全', '隐私', '登录', '异地', '账号', '密码', '权限', '冻结'], 'high'),
+      prefab('checklist.preparation', 'checklist.preparation', '准备清单', '为考试、马拉松、旅行、会议等生成待办清单结构。', 'timeline_flow', ['eventName'], ['targetDate'], ['明天马拉松准备清单', '出差前准备事项', '考试前要准备什么'], ['清单', '准备', '待办', '马拉松', '考试', '出差', '旅行'], 'low'),
+      prefab('generic.status', 'generic.status_card', '通用状态卡', '展示一个状态、原因和下一步。', 'single_card', ['topic'], ['status'], ['帮我生成状态卡', '展示当前进展'], ['状态', '进展', '概览'], 'low'),
+      prefab('generic.action', 'generic.action_card', '通用行动卡', '展示目标、行动和确认按钮。', 'card_with_confirm', ['action'], ['target'], ['帮我做一个操作卡片', '生成一个一键处理入口'], ['操作', '行动', '一键', '处理'], 'medium'),
+      prefab('generic.form', 'generic.form_card', '通用表单卡', '收集用户需要补充的信息。', 'form_then_result', ['topic'], ['field'], ['做一个登记表单', '收集报名信息'], ['表单', '登记', '收集', '填写', '报名'], 'low'),
+      prefab('generic.comparison', 'generic.comparison_card', '通用对比卡', '对比多个候选项；无数据时提示需提供候选。', 'dashboard_stack', ['topic'], ['criteria'], ['帮我对比两个方案', '比较不同选择'], ['对比', '比较', '方案', '选择'], 'low'),
+      prefab('generic.timeline', 'generic.timeline_card', '通用时间线卡', '展示事件进度或计划安排。', 'timeline_flow', ['eventName'], ['targetDate'], ['做一个项目时间线', '安排今天的计划'], ['时间线', '计划', '安排', '流程'], 'low'),
+      prefab('generic.dashboard', 'generic.dashboard_card', '通用仪表盘', '聚合多个指标；缺数据时显示待接入。', 'dashboard_stack', ['topic'], ['metric'], ['生成一个仪表盘', '做一个概览面板'], ['仪表盘', '面板', '概览', '指标'], 'low'),
+      prefab('generic.clarify', 'generic.clarify_card', '需求澄清', '当无法确定需求时，请用户补充目标、数据和动作。', 'form_then_result', ['topic'], [], ['我想做个东西', '帮我弄一下'], ['帮助', '生成', '卡片', '界面'], 'low')
+    ]);
 
 export async function generatePrefab(
   request: GenerationRequest,
-  options: { configPath?: string; profileName?: string; orchestrator?: OrchestratorMode; teacherTrace?: boolean } = {}
+  options: {
+    configPath?: string;
+    profileName?: string;
+    orchestrator?: OrchestratorMode;
+    teacherTrace?: boolean;
+    fullRegistry?: boolean;
+    allowCloudFallback?: boolean;
+  } = {}
 ): Promise<PrefabGenerationResult> {
   const config = await loadModelConfig(options.configPath);
   const requestedProfileName = options.profileName ?? request.profileName ?? request.profile ?? 'qwen05b_prefab';
   const orchestrator = options.orchestrator ?? orchestratorForProfile(requestedProfileName);
   const profileName = profileNameForOrchestrator(requestedProfileName, orchestrator);
-  const profile = config.profiles[profileName] ?? config.profiles.qwen05b_prefab;
-  if (!profile) throw new Error(`unknown model profile: ${profileName}`);
+  const profile = config.profiles[profileName];
+  if (!profile) throw new Error(`Unknown model profile: ${profileName}`);
   const wantsTeacherTrace = options.teacherTrace ?? (orchestrator === 'glm51' || orchestrator === 'glm4-flash');
-  const cloudFirst = orchestrator === 'glm51' || orchestrator === 'glm4-flash';
+  const cloudFirst = orchestrator === 'glm51' || orchestrator === 'glm4-flash' || Boolean(options.fullRegistry);
 
   const startedAt = performance.now();
   const queryFacets = analyzeQueryFacets(request.prompt);
-  const retrievalStartedAt = performance.now();
-  const retrieval = await retrievePrefabsWithEmbeddings(request.prompt, 8, queryFacets);
-  const retrievalElapsedMs = Math.round(performance.now() - retrievalStartedAt);
-  const candidates = retrieval.candidates;
-  const fastPath = process.env.PREFAB_RETRIEVER_ONLY === '1' ? decideFastPath(candidates) : { skip: false };
+  // fullRegistry mode: skip retrieval entirely — synthesize ALL prefabs as candidates so GLM sees
+  // the complete template registry and can pick/compose freely. No top-K pre-classification.
+  let candidates: PrefabCandidate[];
+  let retrieval: { candidates: PrefabCandidate[]; embeddingStatus: PrefabGenerationResult['debug']['embeddingStatus']; embeddingModel?: string; embeddingError?: string };
+  let retrievalElapsedMs = 0;
+  if (options.fullRegistry) {
+    candidates = registry.map((def) => ({
+      prefabId: def.prefabId,
+      intentId: def.intentId,
+      title: def.title,
+      description: def.description,
+      score: 0.5, // uniform placeholder — no retrieval ranking in full-registry mode
+      facetScore: 0,
+      lexicalScore: 0,
+      embeddingScore: 0,
+      slotCoveragePrior: 0,
+      matchedFacets: [],
+      domainTags: def.domainTags,
+      taskTags: def.taskTags,
+      uiIntentTags: def.uiIntentTags,
+      dataNeeds: def.dataNeeds,
+      requiredSlots: def.requiredSlots,
+      optionalSlots: def.optionalSlots
+    }));
+    retrieval = { candidates, embeddingStatus: 'disabled', embeddingModel: embeddingModelName() };
+  } else {
+    const retrievalStartedAt = performance.now();
+    retrieval = await retrievePrefabsWithEmbeddings(request.prompt, 6, queryFacets);
+    retrievalElapsedMs = Math.round(performance.now() - retrievalStartedAt);
+    candidates = retrieval.candidates;
+  }
+  // decideFastPath is on by default: for a strong, unambiguous top-1 candidate we skip the 0.5B
+  // model entirely (it adds latency and can pick a worse prefab). Set PREFAB_RETRIEVER_ONLY=0 to force the model on.
+  // Note: weak-retrieval prompts still run the 0.5B model (bounded by a 30s timeout in the runtime);
+  // final GPU/NPU devices will be much faster, so we keep the model in the loop.
+  // fullRegistry mode always runs the cloud model — no fast-path skip.
+  const fastPath = options.fullRegistry || process.env.PREFAB_RETRIEVER_ONLY === '0' ? { skip: false } : decideFastPath(candidates, request.prompt);
   const deterministicOnly = shouldUseSafetyDeterministic(request.prompt) && !cloudFirst;
-  const systemPrompt = buildOrchestratorSystemPrompt(candidates, wantsTeacherTrace);
+  const systemPrompt = buildOrchestratorSystemPrompt(candidates, wantsTeacherTrace, request.prompt);
   const userPrompt = buildOrchestratorUserPrompt(request.prompt);
   let rawOutput = '';
   let backend: string | undefined;
@@ -407,7 +667,7 @@ export async function generatePrefab(
   let validatorTrace = validateOrchestrationTrace(orchestrationPlan, parsed, request.prompt, candidates);
   const cloudFallbackTrace: NonNullable<PrefabGenerationResult['cloudFallbackTrace']> = { attempted: false, used: false };
 
-  if (!fastPath.skip && validatorTrace.fallbackRequired) {
+  if (!fastPath.skip && validatorTrace.fallbackRequired && options.allowCloudFallback !== false) {
     const cloudStartedAt = performance.now();
     cloudFallbackTrace.attempted = true;
     try {
@@ -445,6 +705,9 @@ export async function generatePrefab(
     })
   );
   const missingData = [...new Set([...missingDataForPlan(plan), ...toolResults.flatMap((item) => item.missing)])];
+  // Capability-aware content planning: only engages for prefabs with a
+  // contentContract. Failures are isolated per-item and never break generation.
+  const { contentPlans, contentData, contentPlannerTrace } = await planContentForOrchestration(orchestrationPlan, request.prompt);
   const elapsedMs = Math.round(performance.now() - startedAt);
   teacherTrace = wantsTeacherTrace ? normalizeTeacherTrace(teacherTrace, request.prompt, orchestrationPlan, candidates) : undefined;
   if (teacherTrace && cloudFirst) {
@@ -457,6 +720,42 @@ export async function generatePrefab(
       toolResults,
       validatorTrace
     });
+  }
+
+  // Per-run training trace capture (fire-and-forget; never blocks or breaks the main flow).
+  const traceTimestamp = new Date().toISOString();
+  if (options.fullRegistry) {
+    // GLM full-registry path: save raw output + final plan + tool bindings for future training.
+    void appendRunTrace('glm-full-registry.jsonl', {
+      timestamp: traceTimestamp,
+      prompt: request.prompt,
+      profile: requestedProfileName,
+      rawOutput,
+      extractedJson,
+      orchestrationPlan,
+      toolBindings: orchestrationPlan.items,
+      toolResults,
+      validatorTrace,
+      usage
+    }).catch(() => undefined);
+  } else if (!cloudFirst) {
+    // 0.5B local orchestrator path: save retrieval (hybrid rerank) + 0.5B raw + validator + final plan.
+    void appendRunTrace('local-05b-orchestrator.jsonl', {
+      timestamp: traceTimestamp,
+      prompt: request.prompt,
+      profile: requestedProfileName,
+      candidates,
+      queryFacets,
+      localOrchestratorTrace: { rawOutput, extractedJson, parseError: localParseError },
+      orchestrationPlan,
+      validatorTrace,
+      toolBindings: orchestrationPlan.items,
+      toolResults,
+      normalizedFrom,
+      retrievalElapsedMs,
+      modelElapsedMs,
+      usage
+    }).catch(() => undefined);
   }
 
   return {
@@ -475,6 +774,9 @@ export async function generatePrefab(
     toolBindings: orchestrationPlan.items,
     toolResults,
     teacherTrace,
+    contentPlans: contentPlans.length ? contentPlans : undefined,
+    contentData: contentData.length ? contentData : undefined,
+    contentPlannerTrace: contentPlannerTrace.length ? contentPlannerTrace : undefined,
     debug: {
       routeMarkdown: routeMarkdown(),
       backend,
@@ -506,8 +808,8 @@ export async function chatWithPrefabModel(
 ): Promise<PrefabChatResult> {
   const config = await loadModelConfig(options.configPath);
   const profileName = options.profileName ?? 'qwen05b_prefab';
-  const profile = config.profiles[profileName] ?? config.profiles.qwen05b_prefab;
-  if (!profile) throw new Error(`unknown model profile: ${profileName}`);
+  const profile = config.profiles[profileName];
+  if (!profile) throw new Error(`Unknown model profile: ${profileName}`);
   const startedAt = performance.now();
   const response = await createRuntime(profile).generate({
     profile,
@@ -563,13 +865,19 @@ export function executePrefabTool(input: ToolCallInput): ToolCallResult {
       : input.toolName === 'weather.getForecast' ||
           input.toolName === 'sports.getLiveContext' ||
           input.toolName === 'shopping.prepareDecision' ||
-          input.toolName === 'mobility.prepareRideRequest'
+          input.toolName === 'mobility.prepareRideRequest' ||
+          input.toolName === 'time.lookupWorldClock'
         ? 'provider_missing'
-        : definition.requiresConfirmation
-          ? input.toolName.includes('compose') || input.toolName.includes('ReplyDraft')
-            ? 'draft_only'
-            : 'confirmation_required'
-          : 'ready';
+        : input.toolName.includes('compose') ||
+            input.toolName.includes('ReplyDraft') ||
+            input.toolName === 'communication.prepareQuickReply' ||
+            input.toolName === 'communication.prepareShareCard'
+          ? 'draft_only'
+          : input.toolName === 'util.convertUnit' && !canConvertUnit(merged.expression)
+            ? 'provider_missing'
+            : definition.requiresConfirmation
+              ? 'confirmation_required'
+              : 'ready';
 
   return {
     toolName: definition.name,
@@ -579,7 +887,19 @@ export function executePrefabTool(input: ToolCallInput): ToolCallResult {
     data: mockToolData(definition.name, merged, status),
     missing,
     elapsedMs: Math.round(performance.now() - startedAt),
-    requiresConfirmation: definition.requiresConfirmation
+    requiresConfirmation: definition.requiresConfirmation,
+    simulation: {
+      enabled: true,
+      state:
+        status === 'draft_only'
+          ? 'draft'
+          : status === 'confirmation_required'
+            ? 'confirmation'
+            : status === 'ready'
+              ? 'simulated_complete'
+              : 'preview',
+      disclaimer: '本地模拟结果，不代表真实服务或系统动作已经执行。'
+    }
   };
 }
 
@@ -593,23 +913,64 @@ function tool(
   return { name, description, requiredArgs, riskLevel, requiresConfirmation };
 }
 
-function buildOrchestratorSystemPrompt(candidates: PrefabCandidate[], includeTeacherTrace = false): string {
+function schemaExample(candidates: PrefabCandidate[]): string {
+  // Generate a DYNAMIC example from the actual top candidates, so the model's
+  // "template to copy" is always the correct shape for THIS prompt — never a stale
+  // weather.action_advice + city:上海 hardcode that causes plagiarism.
+  const top1 = candidates[0];
+  const top2 = candidates[1];
+  if (!top1) {
+    return '{"version":"orchestration.0.1","intentSummary":"<用一句中文概括用户意图>","items":[{"prefabId":"generic.clarify_card","role":"primary","size":"large","displayPriority":1,"layoutArea":"main","slots":{},"selectedTool":"generic.prepareCard","toolArgs":{},"confidence":0.3}],"composition":{"mode":"single","layoutMode":"single","reason":""},"needsCloudFallback":false}';
+  }
+  const tool1 = allowedToolsForPrefab(top1.prefabId)[0] ?? 'generic.prepareCard';
+  const twoItems = top2 && !top2.prefabId.startsWith('generic.') && !top1.prefabId.startsWith('generic.') && top1.prefabId !== top2.prefabId;
+  const tool2 = top2 ? (allowedToolsForPrefab(top2.prefabId)[0] ?? 'generic.prepareCard') : 'generic.prepareCard';
+  const single = `{"version":"orchestration.0.1","intentSummary":"<用一句中文概括用户意图>","items":[{"prefabId":"${top1.prefabId}","role":"primary","size":"large","displayPriority":1,"layoutArea":"main","slots":{},"selectedTool":"${tool1}","toolArgs":{},"confidence":0.6}],"composition":{"mode":"single","layoutMode":"single","reason":""},"needsCloudFallback":false}`;
+  if (!twoItems || !top2) return single;
+  const multi = `\nWhen the user prompt contains multiple distinct tasks, output multiple items like:\n{"version":"orchestration.0.1","intentSummary":"<概括多个意图>","items":[{"prefabId":"${top1.prefabId}","role":"primary","size":"large","displayPriority":1,"layoutArea":"main","slots":{},"selectedTool":"${tool1}","toolArgs":{},"confidence":0.6},{"prefabId":"${top2.prefabId}","role":"supporting","size":"medium","displayPriority":2,"layoutArea":"support-1","slots":{},"selectedTool":"${tool2}","toolArgs":{},"confidence":0.5}],"composition":{"mode":"stack","layoutMode":"stack","reason":"multi intent"},"needsCloudFallback":false}`;
+  return single + multi;
+}
+
+const MULTI_INTENT_REGEX = /(并|同时|然后|顺便|以及|和|还有).{2,}/;
+
+function detectMultiIntent(prompt: string, candidates: PrefabCandidate[]): boolean {
+  if (!MULTI_INTENT_REGEX.test(prompt)) return false;
+  // At least two candidates from DIFFERENT domains in the top results
+  const domains = new Set<string>();
+  for (const candidate of candidates.slice(0, 4)) {
+    for (const tag of candidate.domainTags) {
+      if (tag !== 'generic') domains.add(tag);
+    }
+  }
+  return domains.size >= 2;
+}
+
+export function buildOrchestratorSystemPrompt(candidates: PrefabCandidate[], includeTeacherTrace = false, prompt = ''): string {
+  const isFullRegistry = candidates.length > 12;
+  const multiIntent = detectMultiIntent(prompt, candidates);
   const base = [
-    'You are a constrained local GenUI orchestrator.',
-    'Return exactly one JSON object. No markdown, no prose, no HTML, no CSS, no React.',
-    'Choose 1 to 3 prefab items only from the manifest below. Choose only allowed tools for each prefab.',
-    'If the user asks for multiple tasks, output multiple items. Do not invent factual data.',
-    'For each item, set size to tiny, medium, or large. Use large for one item, medium for two items, and medium/tiny for three items.',
-    'Output schema:',
-    '{"version":"orchestration.0.1","intentSummary":"short Chinese summary","items":[{"prefabId":"weather.action_advice","role":"primary","size":"medium","displayPriority":1,"layoutArea":"main","slots":{"city":"上海"},"selectedTool":"weather.getForecast","toolArgs":{"city":"上海"},"confidence":0.72}],"composition":{"mode":"stack","layoutMode":"grid","reason":"multi intent"},"needsCloudFallback":false}',
-    'Manifest:',
+    'You are a constrained GenUI orchestrator. Output one JSON object only.',
+    'Rules:',
+    '- Copy prefabId and selectedTool exactly from the manifest; never invent values.',
+    '- Output 1-3 items, one per explicit user task. Use needsCloudFallback=true when uncertain.',
+    '- Copy slot values only from the user prompt. Missing values use "". Never invent external facts.',
+    ...(multiIntent
+      ? ['- MULTI-INTENT detected: include one item for every distinct task.']
+      : []),
+    '- Prefer domain-specific candidates. One item=large; two=medium; three=medium,tiny,tiny.',
+    ...(isFullRegistry
+      ? ['Below is the COMPLETE template registry (all available prefabs). Choose 1 to 3 that best fit the user intent. You may compose multiple prefabs for complex multi-step tasks. Fill slots only from explicit user input.']
+      : []),
+    'Schema example:',
+    schemaExample(candidates),
+    'Candidate manifest:',
     ...manifestForCandidates(candidates)
   ];
   if (!includeTeacherTrace) return base.join('\n');
   return [
     ...base,
     'When teacherTrace is requested, return this wrapper JSON:',
-    '{"orchestrationPlan":<the orchestration object above>,"teacherTrace":{"version":"teacher-trace.0.1","intentSummary":"...","subIntents":[{"id":"intent.weather","summary":"...","evidence":"..."}],"candidatePrefabs":[{"prefabId":"weather.action_advice","reason":"...","score":0.8}],"selectedElements":[{"prefabId":"weather.action_advice","size":"medium","reason":"..."}],"compositionDecision":{"layoutMode":"grid","reason":"..."},"toolBindingDecision":[{"prefabId":"weather.action_advice","toolName":"weather.getForecast","reason":"..."}],"riskDecision":[{"prefabId":"weather.action_advice","risk":"low","requiresConfirmation":false,"reason":"..."}],"trainingTarget":{"orchestrationPlan":<same orchestration object>}}}',
+    '{"orchestrationPlan":<the orchestration object above>,"teacherTrace":{"version":"teacher-trace.0.1","intentSummary":"...","subIntents":[],"candidatePrefabs":[],"selectedElements":[],"compositionDecision":{"layoutMode":"single","reason":""},"toolBindingDecision":[],"riskDecision":[],"trainingTarget":{"orchestrationPlan":<same orchestration object>}}}',
     'Teacher trace must be concise structured rationale, not hidden chain-of-thought.'
   ].join('\n');
 }
@@ -620,27 +981,154 @@ function buildOrchestratorUserPrompt(prompt: string): string {
 
 function manifestForCandidates(candidates: PrefabCandidate[]): string[] {
   const seen = new Set<string>();
-  const candidateDefinitions = candidates
-    .map((candidate) => registry.find((item) => item.prefabId === candidate.prefabId))
-    .filter((item): item is PrefabDefinition => Boolean(item));
-  for (const definition of candidateDefinitions) seen.add(definition.prefabId);
-  for (const prefabId of ['weather.action_advice', 'care.proactive_message', 'focus.dnd_session', 'sports.watch_countdown', 'generic.clarify_card']) {
-    seen.add(prefabId);
+  const orderedIds: string[] = [];
+  for (const candidate of candidates) {
+    if (!seen.has(candidate.prefabId)) {
+      seen.add(candidate.prefabId);
+      orderedIds.push(candidate.prefabId);
+    }
   }
-  return [...seen].slice(0, 12).map((prefabId) => {
+  // Only inject the clarify fallback when retrieval is weak; never force-inject
+  // unrelated domain prefabs (they enlarged the distractor set for the 0.5B model).
+  const top = candidates[0];
+  if (!top || top.score < 0.3) {
+    if (!seen.has('generic.clarify_card')) {
+      seen.add('generic.clarify_card');
+      orderedIds.push('generic.clarify_card');
+    }
+  }
+  return orderedIds.map((prefabId, index) => {
     const definition = registry.find((item) => item.prefabId === prefabId);
     if (!definition) return '';
-    return [
-      definition.prefabId,
-      `intent=${definition.intentId}`,
-      `slots=${[...definition.requiredSlots, ...definition.optionalSlots].join(',') || '-'}`,
-      `tools=${allowedToolsForPrefab(definition.prefabId).join(',')}`,
+    const candidate = candidates.find((item) => item.prefabId === prefabId);
+    const isGeneric = prefabId.startsWith('generic.');
+    const parts = [
+      `[${index + 1}]`,
+      `prefabId=${prefabId}`,
+      `description=${candidate?.description || definition.description}`,
+      `requiredSlots=${definition.requiredSlots.join(',') || '-'}`,
+      `optionalSlots=${definition.optionalSlots.join(',') || '-'}`,
+      `allowedTools=${allowedToolsForPrefab(definition.prefabId).join(',')}`,
       `risk=${definition.riskLevel}`
-    ].join('|');
+    ].filter((part) => part.length > 0);
+    if (isGeneric) parts.push('GENERIC');
+    return parts.join(' | ');
   });
 }
 
-function validateOrchestrationPlan(input: unknown, prompt: string, candidates: PrefabCandidate[]): OrchestrationPlan {
+/**
+ * Safety net: if the 0.5B model picked a generic.* prefab as the primary item
+ * but the retriever's top-1 is a domain-specific prefab with a clearly higher
+ * score, override the primary to the retriever's pick. This mirrors the
+ * `shouldTrustRetriever` logic in normalizePrefabPlan (single-prefab path) and
+ * ports it to the orchestrator path, where it was previously dead code.
+ *
+ * Conservative: only fires when primary IS generic and top1 is NOT generic.
+ * Does not touch specific-vs-specific disagreements (those need the model).
+ */
+function repairGenericChoice(items: OrchestrationItem[], candidates: PrefabCandidate[]): { items: OrchestrationItem[]; repaired: boolean } {
+  if (items.length === 0) return { items, repaired: false };
+  const top = candidates[0];
+  const primary = items[0];
+  if (!top || top.prefabId === primary.prefabId) return { items, repaired: false };
+  if (!primary.prefabId.startsWith('generic.')) return { items, repaired: false };
+  if (top.prefabId.startsWith('generic.')) return { items, repaired: false };
+  const modelCandidate = candidates.find((candidate) => candidate.prefabId === primary.prefabId);
+  const modelScore = modelCandidate?.score ?? 0;
+  const shouldTrustRetriever = top.score >= 0.24 && (top.score - modelScore >= 0.12 || top.facetScore >= 0.55);
+  if (!shouldTrustRetriever) return { items, repaired: false };
+  const topDefinition = registry.find((entry) => entry.prefabId === top.prefabId);
+  if (!topDefinition) return { items, repaired: false };
+  const repairedPrimary: OrchestrationItem = {
+    ...primary,
+    prefabId: top.prefabId,
+    intentId: topDefinition.intentId,
+    confidence: clamp(Math.max(primary.confidence, top.score), 0, 1)
+  };
+  return { items: [repairedPrimary, ...items.slice(1)], repaired: true };
+}
+
+/**
+ * Specialized-vs-generic sibling override. When a specialized prefab (e.g.
+ * `sports.watch_countdown`) and a generic sibling (e.g. `event.countdown_card`,
+ * `time.countdown_card`) belong to the same task family, the 0.5B model often
+ * collapses to the generic sibling even when the retriever's top-1 is the
+ * specialized one and the prompt carries a clear domain facet.
+ *
+ * Unlike repairGenericChoice this handles specific-vs-specific disagreements,
+ * but only inside a declared family and only when:
+ *   1. the retriever top-1 is the more specialized family member;
+ *   2. the model picked a less specialized sibling;
+ *   3. the top-1 score clears the specialized threshold AND beats the chosen
+ *      sibling by the family margin;
+ *   4. the prompt contains the family's domain facet.
+ *
+ * This is NOT a global "always trust top-1" rule: families are explicitly
+ * enumerated, so composition intents and legitimate model choices are
+ * preserved.
+ */
+interface SpecializableFamily {
+  // Ordered most-specific -> least-specific. Earlier = more specialized.
+  order: string[];
+  // The retriever top-1 must be a member for the family rule to engage.
+  domainFacet: RegExp;
+  specializedScoreThreshold: number;
+  marginThreshold: number;
+}
+
+const specializableFamilies: SpecializableFamily[] = [
+  {
+    // 倒计时家族：观赛 > 活动 > 通用倒计时
+    order: ['sports.watch_countdown', 'event.countdown_card', 'time.countdown_card'],
+    domainFacet: /(观赛|比赛|开赛|看球|联赛|苏超|世界杯|NBA|英超|中超|足球|篮球|球队|湖人|勇士|皇马|巴萨)/i,
+    specializedScoreThreshold: 0.30,
+    marginThreshold: 0.10
+  }
+];
+
+export function repairSpecializedSiblingChoice(
+  items: OrchestrationItem[],
+  candidates: PrefabCandidate[],
+  prompt: string
+): { items: OrchestrationItem[]; repaired: boolean } {
+  if (items.length === 0) return { items, repaired: false };
+  const top = candidates[0];
+  const primary = items[0];
+  if (!top || top.prefabId === primary.prefabId) return { items, repaired: false };
+
+  for (const family of specializableFamilies) {
+    const familySet = new Set(family.order);
+    if (!familySet.has(top.prefabId) || !familySet.has(primary.prefabId)) continue;
+    // Only promote: top-1 must be MORE specialized than the model's choice.
+    const topRank = family.order.indexOf(top.prefabId);
+    const primaryRank = family.order.indexOf(primary.prefabId);
+    if (topRank >= primaryRank) continue;
+    if (top.score < family.specializedScoreThreshold) continue;
+    const chosenCandidate = candidates.find((candidate) => candidate.prefabId === primary.prefabId);
+    const chosenScore = chosenCandidate?.score ?? 0;
+    if (top.score - chosenScore < family.marginThreshold) continue;
+    if (!family.domainFacet.test(prompt)) continue;
+
+    const topDefinition = registry.find((entry) => entry.prefabId === top.prefabId);
+    if (!topDefinition) continue;
+    const allowedTools = allowedToolsForPrefab(top.prefabId);
+    const selectedTool = allowedTools.includes(primary.selectedTool) ? primary.selectedTool : defaultToolForPrefab(top.prefabId);
+    const repairedPrimary: OrchestrationItem = {
+      ...primary,
+      prefabId: top.prefabId,
+      intentId: topDefinition.intentId,
+      selectedTool,
+      // Preserve model-extracted slots but drop slots the new prefab does not declare.
+      slots: normalizeSlots(primary.slots, prompt, topDefinition),
+      toolArgs: normalizeToolArgs(primary.toolArgs, primary.slots, selectedTool),
+      confidence: clamp(Math.max(primary.confidence, top.score), 0, 1)
+    };
+    return { items: [repairedPrimary, ...items.slice(1)], repaired: true };
+  }
+  return { items, repaired: false };
+}
+
+export function validateOrchestrationPlan(input: unknown, prompt: string, candidates: PrefabCandidate[]): OrchestrationPlan {
   const record = toRecord(unwrapOrchestrationPlanInput(input)) ?? {};
   const rawItems = Array.isArray(record.items) ? record.items : [];
   const candidateIds = new Set(candidates.map((item) => item.prefabId));
@@ -649,9 +1137,12 @@ function validateOrchestrationPlan(input: unknown, prompt: string, candidates: P
     .filter((item): item is OrchestrationItem => Boolean(item))
     .slice(0, 3);
   const repairedItems = mergeExplicitIntentItems(items.length ? items : inferOrchestrationItems(prompt, candidates), prompt, candidates);
-  const mode = repairedItems.length > 1 ? 'stack' : 'single';
-  const layoutMode = normalizeLayoutMode(toRecord(record.composition)?.layoutMode, repairedItems.length);
-  const itemsWithLayout = applyLayoutDefaults(repairedItems, layoutMode);
+  const genericRepair = repairGenericChoice(repairedItems, candidates);
+  const specializedRepair = repairSpecializedSiblingChoice(genericRepair.items, candidates, prompt);
+  const finalItems = specializedRepair.items;
+  const mode = finalItems.length > 1 ? 'stack' : 'single';
+  const layoutMode = normalizeLayoutMode(toRecord(record.composition)?.layoutMode, finalItems.length);
+  const itemsWithLayout = applyLayoutDefaults(finalItems, layoutMode);
   return {
     version: 'orchestration.0.1',
     intentSummary: typeof record.intentSummary === 'string' ? record.intentSummary.slice(0, 80) : prompt.slice(0, 80),
@@ -733,8 +1224,18 @@ function validateOrchestrationTrace(
   if (mentionsMultipleIntents(prompt) && plan.items.length < 2) errors.push('blocking: multi-intent prompt produced a single item');
   if (isOpenEndedPrompt(prompt)) errors.push('blocking: open-ended prompt needs cloud fallback');
   const top = candidates[0];
-  if (top && plan.items[0] && top.prefabId !== plan.items[0].prefabId && Math.abs(top.score - plan.items[0].confidence) < 0.05) {
-    errors.push('nonblocking: retriever/model conflict with low margin');
+  if (top && plan.items[0]) {
+    const primary = plan.items[0];
+    if (primary.prefabId !== top.prefabId) {
+      const margin = Math.abs(top.score - primary.confidence);
+      if (primary.prefabId.startsWith('generic.') && !top.prefabId.startsWith('generic.')) {
+        // Generic-over-specific was already repaired in validateOrchestrationPlan;
+        // if it still shows generic here, record why (margin below threshold).
+        repairs.push(`generic_over_specific: model chose ${primary.prefabId}, retriever top was ${top.prefabId} (margin ${margin.toFixed(2)})`);
+      } else if (margin < 0.05) {
+        errors.push('nonblocking: retriever/model conflict with low margin');
+      }
+    }
   }
   const fallbackRequired =
     plan.needsCloudFallback ||
@@ -757,7 +1258,7 @@ async function runCloudOrchestrator(
 ): Promise<{ rawOutput: string; extractedJson?: string; parsed?: unknown; plan?: OrchestrationPlan; teacherTrace?: TeacherTrace; backend?: string; usage?: RuntimeUsage }> {
   const profile = config.profiles[profileName] ?? config.profiles.glm51_api;
   if (!profile) throw new Error(`missing ${profileName} profile`);
-  const systemPrompt = buildOrchestratorSystemPrompt(candidates, includeTeacherTrace);
+  const systemPrompt = buildOrchestratorSystemPrompt(candidates, includeTeacherTrace, prompt);
   const userPrompt = [
     buildOrchestratorUserPrompt(prompt),
     `Local parsed plan: ${JSON.stringify(localParsed).slice(0, 1600)}`,
@@ -799,22 +1300,67 @@ function fallbackOrchestrationPlan(prompt: string, candidates: PrefabCandidate[]
   };
 }
 
+/**
+ * Task-first conflict suppression. A bare device entity (e.g. 耳机) can trigger
+ * the media rule even when the prompt's actual task is purchase/compare
+ * (`判断/值得买/预算/比价/买不买/对比`). In that case the media prefab is an
+ * unrelated combo item and must be dropped — UNLESS the prompt also carries a
+ * real media action verb (`播放/暂停/听/放一首/歌单/音量/下一首/试听`), in which
+ * case shopping + media is a legitimate combination (e.g. "对比耳机并播放试听").
+ *
+ * Mirrors the analogous sports→weather suppression philosophy: a strong task
+ * facet suppresses a weaker entity-only domain match.
+ */
+const shoppingTaskRe = /(判断|值得买|值不值得买|买不买|预算|比价|降价.*买|对比.*款|比较.*款|该不该买|划算|性价比)/;
+const mediaActionRe = /(播放|暂停|听|放一首|放首歌|歌单|音量|下一首|上一首|试听|继续听|连接后播放|播放音乐)/;
+
+function suppressMediaUnderShoppingTask(ids: string[], prompt: string): string[] {
+  const hasShopping = ids.includes('shopping.price_decision');
+  const hasMedia = ids.includes('media.headphone_music');
+  if (!hasShopping || !hasMedia) return ids;
+  if (mediaActionRe.test(prompt)) return ids; // legitimate shopping + media combo
+  return ids.filter((id) => id !== 'media.headphone_music');
+}
+
+export function resolveIntentPrefabIds(prompt: string): string[] {
+  const ids: string[] = [];
+  const seen = new Set<string>();
+  if (intentRuleBank.length > 0) {
+    for (const rule of intentRuleBank) {
+      if (!rule.re.test(prompt)) continue;
+      let prefabId = rule.prefabId;
+      if (!prefabId && rule.disambiguator) {
+        prefabId = rule.disambiguator.sportsRe.test(prompt) ? rule.disambiguator.sportsPrefabId : rule.disambiguator.defaultPrefabId;
+      }
+      if (prefabId && !seen.has(prefabId)) {
+        seen.add(prefabId);
+        ids.push(prefabId);
+      }
+    }
+    return suppressMediaUnderShoppingTask(ids, prompt);
+  }
+  void shoppingTaskRe;
+  const hasFocusIntent = /(免打扰|勿扰|专注|会议)/.test(prompt);
+  const hasCareIntent = /(短信|微信|问候|关心|告诉|发给|发送).*(父母|爸妈|妈妈|爸爸|家人)|(?:父母|爸妈|妈妈|爸爸|家人).*(短信|微信|问候|关心|告诉|发送)/.test(prompt);
+  const hasSportsCountdownIntent = /(倒计时|观赛|比赛|开赛|苏超|世界杯|NBA)/i.test(prompt);
+  const push = (id: string) => { if (!seen.has(id)) { seen.add(id); ids.push(id); } };
+  if (/(天气|带伞|降雨|气温|温度)/.test(prompt)) push('weather.action_advice');
+  if (hasFocusIntent) push('focus.dnd_session');
+  if (hasCareIntent) push('care.proactive_message');
+  if (/(日程|计划|安排|提醒)/.test(prompt)) push('generic.timeline_card');
+  if (hasSportsCountdownIntent) push(/(观赛|比赛|苏超|世界杯|NBA)/i.test(prompt) ? 'sports.watch_countdown' : 'time.countdown_card');
+  if (/(付款|支付|账单|还款)/.test(prompt)) push('finance.bill_reminder');
+  if (/(空调|灯|窗帘|设备|打开|关闭)/.test(prompt)) push('home.iot_control');
+  return ids;
+}
+
 function inferOrchestrationItems(prompt: string, candidates: PrefabCandidate[]): OrchestrationItem[] {
   const selected = new Map<string, PrefabDefinition>();
   const add = (prefabId: string) => {
     const definition = registry.find((item) => item.prefabId === prefabId);
     if (definition) selected.set(prefabId, definition);
   };
-  const hasFocusIntent = /(免打扰|勿扰|专注|会议)/.test(prompt);
-  const hasCareIntent = /(短信|微信|问候|关心|告诉|发给|发送).*(父母|爸妈|妈妈|爸爸|家人)|(?:父母|爸妈|妈妈|爸爸|家人).*(短信|微信|问候|关心|告诉|发送)/.test(prompt);
-  const hasSportsCountdownIntent = /(倒计时|观赛|比赛|开赛|苏超|世界杯|NBA)/i.test(prompt);
-  if (/(天气|带伞|降雨|气温|温度)/.test(prompt)) add('weather.action_advice');
-  if (hasFocusIntent) add('focus.dnd_session');
-  if (hasCareIntent) add('care.proactive_message');
-  if (/(日程|计划|安排|提醒)/.test(prompt)) add('generic.timeline_card');
-  if (hasSportsCountdownIntent) add(/(观赛|比赛|苏超|世界杯|NBA)/i.test(prompt) ? 'sports.watch_countdown' : 'time.countdown_card');
-  if (/(付款|支付|账单|还款)/.test(prompt)) add('finance.bill_reminder');
-  if (/(空调|灯|窗帘|设备|打开|关闭)/.test(prompt)) add('home.iot_control');
+  for (const prefabId of resolveIntentPrefabIds(prompt)) add(prefabId);
   if (selected.size === 0 && candidates[0]) add(candidates[0].prefabId);
   if (selected.size === 0) add('generic.clarify_card');
   return [...selected.values()].slice(0, 3).map((definition, index) => {
@@ -840,17 +1386,7 @@ function inferOrchestrationItems(prompt: string, candidates: PrefabCandidate[]):
 function mergeExplicitIntentItems(items: OrchestrationItem[], prompt: string, candidates: PrefabCandidate[]): OrchestrationItem[] {
   const byPrefab = new Map(items.map((item) => [item.prefabId, item]));
   const inferred = inferOrchestrationItems(prompt, candidates);
-  const explicitPrefabIds: string[] = [];
-  const hasFocusIntent = /(免打扰|勿扰|专注|会议)/.test(prompt);
-  const hasCareIntent = /(短信|微信|问候|关心|告诉|发给|发送).*(父母|爸妈|妈妈|爸爸|家人)|(?:父母|爸妈|妈妈|爸爸|家人).*(短信|微信|问候|关心|告诉|发送)/.test(prompt);
-  const hasSportsCountdownIntent = /(倒计时|观赛|比赛|开赛|苏超|世界杯|NBA)/i.test(prompt);
-  if (/(天气|带伞|降雨|气温|温度)/.test(prompt)) explicitPrefabIds.push('weather.action_advice');
-  if (hasFocusIntent) explicitPrefabIds.push('focus.dnd_session');
-  if (hasCareIntent) explicitPrefabIds.push('care.proactive_message');
-  if (/(日程|计划|安排|提醒)/.test(prompt)) explicitPrefabIds.push('generic.timeline_card');
-  if (hasSportsCountdownIntent) explicitPrefabIds.push(/(观赛|比赛|苏超|世界杯|NBA)/i.test(prompt) ? 'sports.watch_countdown' : 'time.countdown_card');
-  if (/(付款|支付|账单|还款)/.test(prompt)) explicitPrefabIds.push('finance.bill_reminder');
-  if (/(空调|灯|窗帘|设备|打开|关闭)/.test(prompt)) explicitPrefabIds.push('home.iot_control');
+  const explicitPrefabIds = resolveIntentPrefabIds(prompt);
   for (const prefabId of explicitPrefabIds) {
     if (!byPrefab.has(prefabId)) {
       const inferredItem = inferred.find((item) => item.prefabId === prefabId);
@@ -955,6 +1491,16 @@ async function appendTeacherTrace(row: Record<string, unknown>): Promise<void> {
   await appendFile(path.join(dir, 'glm-prefab-teacher.jsonl'), `${JSON.stringify(row)}\n`, 'utf8');
 }
 
+/**
+ * Append a per-run training trace to data/run-traces/<fileName>.
+ * Fire-and-forget: caller should use `void appendRunTrace(...)` so failures never break the main flow.
+ */
+export async function appendRunTrace(fileName: string, row: Record<string, unknown>): Promise<void> {
+  const dir = path.resolve(process.cwd(), 'data', 'run-traces');
+  await mkdir(dir, { recursive: true });
+  await appendFile(path.join(dir, fileName), `${JSON.stringify(row)}\n`, 'utf8');
+}
+
 function orchestratorForProfile(profileName: string): OrchestratorMode {
   if (profileName === 'glm51_orchestrator') return 'glm51';
   if (profileName === 'glm4_flash_orchestrator') return 'glm4-flash';
@@ -994,6 +1540,88 @@ function orchestrationFromPrefabPlan(input: PrefabRenderPlan, prompt: string): O
   };
 }
 
+// Lazily-built content-planning registry. The local product provider is the
+// only provider in v1; future providers register here without touching
+// generatePrefab. Kept module-level so repeated generations reuse one registry.
+let contentRegistryCache: ReturnType<typeof createAppFunctionRegistry> | null = null;
+function getContentRegistry() {
+  if (!contentRegistryCache) {
+    contentRegistryCache = createAppFunctionRegistry([createLocalProductProvider()]);
+  }
+  return contentRegistryCache;
+}
+
+/**
+ * Capability-aware content planning. For each orchestration item whose prefab
+ * declares a contentContract, extract an IntentFrame from the prompt + item
+ * slots, run the deterministic Content Planner, and collect the plan/dataset/
+ * trace. Items without a contract are skipped (legacy behavior preserved).
+ *
+ * Never throws: a content-planning failure for one item must not break the main
+ * generation — it is logged into the trace and the item simply renders without
+ * a content plan.
+ */
+async function planContentForOrchestration(
+  orchestrationPlan: OrchestrationPlan,
+  prompt: string
+): Promise<{ contentPlans: unknown[]; contentData: unknown[]; contentPlannerTrace: unknown[] }> {
+  const contentPlans: unknown[] = [];
+  const contentData: unknown[] = [];
+  const contentPlannerTrace: unknown[] = [];
+  const registry = getContentRegistry();
+
+  for (const item of orchestrationPlan.items) {
+    const definition = registry_find(item.prefabId);
+    if (!definition?.contentContract) continue;
+
+    // Build an IntentFrame from the model/orchestration slots + prompt. The
+    // normalizer re-derives product mentions and explicit dimensions from the
+    // prompt so a model that omits them still gets the right entities.
+    const subjectSlotValue = item.slots.subjects || item.slots.product || '';
+    const entityMentions = subjectSlotValue
+      ? String(subjectSlotValue).split(/[、,，和与\/]+/).map((s) => s.trim()).filter(Boolean)
+      : [];
+    const rawFrame = {
+      taskId: definition.contentContract.subjectRole.includes('product') ? 'product.compare' : 'generic.query',
+      entities: entityMentions,
+      userGoals: [] as string[],
+      explicitDimensions: String(item.slots.criteria || '').split(/[、,，和与]+/).map((s) => s.trim()).filter(Boolean),
+      constraints: {}
+    };
+
+    try {
+      const intentFrame = normalizeIntentFrame(rawFrame, prompt);
+      // Pass undefined selectedFieldIds so the planner uses its deterministic
+      // ranked defaults; the contentContract.defaultFieldRoles only guide the
+      // provider/manifest, the ranker already encodes per-task importance.
+      const result = await planPrefabContent({
+        prefabId: item.prefabId,
+        intentFrame,
+        registry,
+        selectedFieldIds: undefined
+      });
+      contentPlans.push(result.plan);
+      contentData.push(result.dataset);
+      contentPlannerTrace.push(result.trace);
+    } catch (error) {
+      contentPlannerTrace.push({
+        prefabId: item.prefabId,
+        error: error instanceof Error ? error.message : String(error),
+        planner: 'local-rules'
+      });
+    }
+  }
+
+  return { contentPlans, contentData, contentPlannerTrace };
+}
+
+// Local lookup that mirrors the module-level `registry` array. Defined as a
+// closure-free helper so content planning can resolve a prefab by id without
+// importing the full registry export surface.
+function registry_find(prefabId: string): PrefabDefinition | undefined {
+  return registry.find((entry) => entry.prefabId === prefabId);
+}
+
 function planFromOrchestration(plan: OrchestrationPlan): PrefabRenderPlan {
   const item = plan.items[0];
   const definition = registry.find((entry) => entry.prefabId === item?.prefabId) ?? registry[registry.length - 1];
@@ -1013,7 +1641,7 @@ function planFromOrchestration(plan: OrchestrationPlan): PrefabRenderPlan {
   };
 }
 
-function allowedToolsForPrefab(prefabId: string): ToolName[] {
+export function allowedToolsForPrefab(prefabId: string): ToolName[] {
   const map: Record<string, ToolName[]> = {
     'weather.action_advice': ['weather.getForecast', 'message.composeGreeting'],
     'care.proactive_message': ['message.composeGreeting', 'communication.prepareSendConfirmation'],
@@ -1031,7 +1659,18 @@ function allowedToolsForPrefab(prefabId: string): ToolName[] {
     'health.sleep_nudge': ['health.prepareSleepNudge'],
     'communication.reply_draft': ['communication.prepareReplyDraft'],
     'security.privacy_alert': ['security.prepareSafetyChecklist'],
-    'checklist.preparation': ['checklist.prepareItems']
+    'checklist.preparation': ['checklist.prepareItems'],
+    'time.alarm_set': ['time.prepareAlarm'],
+    'time.timer_quick': ['time.startTimer'],
+    'time.world_clock': ['time.lookupWorldClock'],
+    'health.medication_reminder': ['health.prepareMedicationReminder'],
+    'health.water_log': ['health.logWaterIntake'],
+    'health.workout_log': ['health.logWorkout'],
+    'comm.quick_reply_template': ['communication.prepareQuickReply'],
+    'comm.share_card': ['communication.prepareShareCard'],
+    'util.aa_split': ['util.calculateAaSplit'],
+    'util.unit_convert': ['util.convertUnit'],
+    'util.qr_action': ['util.prepareQrAction']
   };
   if (prefabId.startsWith('generic.')) return ['generic.prepareCard'];
   return map[prefabId] ?? ['generic.prepareCard'];
@@ -1039,6 +1678,14 @@ function allowedToolsForPrefab(prefabId: string): ToolName[] {
 
 function defaultToolForPrefab(prefabId: string): ToolName {
   return allowedToolsForPrefab(prefabId)[0] ?? 'generic.prepareCard';
+}
+
+export function renderConfigForPrefab(prefabId: string): RenderConfig | undefined {
+  return registry.find((entry) => entry.prefabId === prefabId)?.renderConfig;
+}
+
+export function titleForPrefab(prefabId: string): string | undefined {
+  return registry.find((entry) => entry.prefabId === prefabId)?.title;
 }
 
 function normalizeToolArgs(input: Record<string, string>, slots: Record<string, string>, toolName: ToolName): Record<string, string> {
@@ -1054,15 +1701,24 @@ function normalizeToolArgs(input: Record<string, string>, slots: Record<string, 
 }
 
 function mockToolData(toolName: ToolName, args: Record<string, string>, status: ToolCallResult['status']): Record<string, unknown> {
-  return {
+  const data: Record<string, unknown> = {
     summary: mockSummary(toolName, args, status),
     args,
-    mode: 'mock',
+    mode: status === 'provider_missing' && (toolName === 'util.convertUnit') ? 'unsupported' : 'mock',
     factPolicy:
       status === 'provider_missing'
         ? 'No real provider is connected; factual live data is intentionally not generated.'
         : 'Uses only user-provided slots and deterministic placeholders.'
   };
+  if (toolName === 'util.calculateAaSplit') {
+    const split = computeAaSplit(args.totalAmount, args.peopleCount);
+    if (split !== null) data.result = { perPerson: split, currency: '元' };
+  }
+  if (toolName === 'util.convertUnit') {
+    const converted = convertUnit(args.expression);
+    if (converted !== null) data.result = { converted };
+  }
+  return data;
 }
 
 function mockSummary(toolName: ToolName, args: Record<string, string>, status: ToolCallResult['status']): string {
@@ -1071,7 +1727,69 @@ function mockSummary(toolName: ToolName, args: Record<string, string>, status: T
   if (toolName === 'message.composeGreeting') return `已准备给${args.target || args.recipient || '对方'}的问候草稿，等待确认。`;
   if (toolName === 'focus.prepareDndSession') return `已准备${args.eventName || '当前日程'}的免打扰配置，等待确认。`;
   if (toolName === 'time.resolveCountdownTarget') return `已准备${args.eventName || '事件'}倒计时卡片；缺失时间时不计算虚假倒计时。`;
+  if (toolName === 'time.prepareAlarm') return `已准备 ${args.alarmTime || '闹钟'} 的闹钟确认卡；交由系统闹钟应用设置，不会静默修改。`;
+  if (toolName === 'time.startTimer') return `已准备 ${args.duration || ''} 本地计时器，到点后交系统提醒。`;
+  if (toolName === 'time.lookupWorldClock') return `已准备 ${args.city || '城市'} 世界时钟卡；需联网获取准确时区时间。`;
+  if (toolName === 'health.prepareMedicationReminder') return `已准备 ${args.medicationName || '药品'} 服药提醒；仅提醒，不提供医疗建议。`;
+  if (toolName === 'health.logWaterIntake') return `已记录本次饮水 ${args.amount || ''}${args.unit || ''}；本地计数，可在健康卡片查看累计。`;
+  if (toolName === 'health.logWorkout') return `已记录运动 ${args.activity || ''}${args.duration ? `（${args.duration}）` : ''}；本地打卡。`;
+  if (toolName === 'communication.prepareQuickReply') return `已准备给 ${args.recipient || '对方'} 的快捷回复草稿，等待确认后发送。`;
+  if (toolName === 'communication.prepareShareCard') return `已准备分享给 ${args.recipient || '对方'} 的确认卡，系统不会自动转发。`;
+  if (toolName === 'util.calculateAaSplit') {
+    const split = computeAaSplit(args.totalAmount, args.peopleCount);
+    return split !== null
+      ? `${args.totalAmount} 元 ${args.peopleCount || ''} 人均 ${split} 元（本地计算，无需联网）。`
+      : `已准备 AA 分账卡：总金额 ${args.totalAmount || '未知'}${args.peopleCount ? `、${args.peopleCount} 人` : ''}；请补充金额和人数后计算。`;
+  }
+  if (toolName === 'util.convertUnit') {
+    const converted = convertUnit(args.expression);
+    return converted !== null ? `${args.expression} = ${converted}（本地换算）。` : `已准备单位换算卡：${args.expression || '表达式'}；该换算暂不支持，或汇率需联网。`;
+  }
+  if (toolName === 'util.prepareQrAction') return `已识别扫码意图（${args.qrTarget || '二维码'}）；需用户确认后再跳转或执行，不自动支付。`;
   return `${toolName} prepared locally.`;
+}
+
+function computeAaSplit(totalAmount: string | undefined, peopleCount: string | undefined): number | null {
+  const total = parseFloat((totalAmount ?? '').replace(/[^\d.]/g, ''));
+  const people = parseInt((peopleCount ?? '').replace(/[^\d]/g, ''), 10);
+  if (!Number.isFinite(total) || total <= 0) return null;
+  if (!Number.isFinite(people) || people <= 0) return null;
+  return Math.round((total / people) * 100) / 100;
+}
+
+const UNIT_FACTORS: Record<string, { to: string; factor: number }> = {
+  '公里->英里': { to: '英里', factor: 0.621371 },
+  '英里->公里': { to: '公里', factor: 1.60934 },
+  '公里->米': { to: '米', factor: 1000 },
+  '米->公里': { to: '公里', factor: 0.001 },
+  '千米->英里': { to: '英里', factor: 0.621371 },
+  '千克->磅': { to: '磅', factor: 2.20462 },
+  '磅->千克': { to: '千克', factor: 0.453592 },
+  '斤->磅': { to: '磅', factor: 1.10231 },
+  '磅->斤': { to: '斤', factor: 0.907185 }
+};
+
+function canConvertUnit(expression: string | undefined): boolean {
+  return convertUnit(expression) !== null;
+}
+
+function convertUnit(expression: string | undefined): string | null {
+  if (!expression) return null;
+  const value = parseFloat(expression);
+  if (!Number.isFinite(value)) return null;
+  for (const [key, spec] of Object.entries(UNIT_FACTORS)) {
+    const [from, to] = key.split('->');
+    const re = new RegExp(`${value}.*${from}.*${to}|${value}\\s*${from}.*${to}`);
+    if (re.test(expression)) {
+      return `${Math.round(value * spec.factor * 100000) / 100000} ${spec.to}`;
+    }
+  }
+  // Celsius <-> Fahrenheit
+  const c2f = expression.match(/(\d+(?:\.\d+)?)\s*摄氏.*华氏/);
+  if (c2f) return `${Math.round((parseFloat(c2f[1]) * 9) / 5 + 32)} 华氏度`;
+  const f2c = expression.match(/(\d+(?:\.\d+)?)\s*华氏.*摄氏/);
+  if (f2c) return `${Math.round(((parseFloat(f2c[1]) - 32) * 5) / 9)} 摄氏度`;
+  return null;
 }
 
 function isToolName(value: string): value is ToolName {
@@ -1287,33 +2005,21 @@ function normalizePrefabPlan(input: unknown, prompt: string, candidates: PrefabC
   };
 }
 
-function decideFastPath(candidates: PrefabCandidate[]): { skip: boolean; reason?: string } {
+function decideFastPath(candidates: PrefabCandidate[], prompt: string): { skip: boolean; reason?: string } {
   const top = candidates[0];
   const second = candidates[1];
   if (!top) return { skip: false };
   if (top.prefabId === 'generic.clarify_card') return { skip: false };
+  // Multi-intent prompts must always run the model — composition requires model judgment.
+  if (detectMultiIntent(prompt, candidates)) return { skip: false, reason: 'multi_intent_needs_model' };
   const hasTaskFacet = top.matchedFacets.some((facet) => facet.startsWith('task:'));
   const hasDomainFacet = top.matchedFacets.some((facet) => facet.startsWith('domain:'));
   const margin = second ? top.score - second.score : top.score;
-  if (top.score >= 0.72) return { skip: true, reason: 'top_score_ge_0.72' };
-  if (top.facetScore >= 0.75 && margin >= 0.12) return { skip: true, reason: 'strong_facet_margin' };
-  if (!top.prefabId.startsWith('generic.') && hasTaskFacet && hasDomainFacet && top.score >= 0.55) {
+  // Tightened: only skip when the top candidate is a strong, unambiguous winner.
+  if (top.score >= 0.72 && margin >= 0.15) return { skip: true, reason: 'top_score_strong_margin' };
+  if (top.facetScore >= 0.75 && top.score >= 0.65 && margin >= 0.15) return { skip: true, reason: 'strong_facet_margin' };
+  if (!top.prefabId.startsWith('generic.') && hasTaskFacet && hasDomainFacet && top.score >= 0.65 && margin >= 0.12) {
     return { skip: true, reason: 'specific_prefab_task_domain_match' };
-  }
-  if (!top.prefabId.startsWith('generic.') && (hasTaskFacet || hasDomainFacet) && top.score >= 0.38 && margin >= 0.08) {
-    return { skip: true, reason: 'specific_prefab_clear_margin' };
-  }
-  if (
-    !top.prefabId.startsWith('generic.') &&
-    (hasTaskFacet || hasDomainFacet) &&
-    top.score >= 0.4 &&
-    top.embeddingScore >= 0.75 &&
-    margin >= 0.04
-  ) {
-    return { skip: true, reason: 'specific_prefab_semantic_margin' };
-  }
-  if (top.prefabId.startsWith('generic.') && top.score >= 0.34 && margin >= 0.06) {
-    return { skip: true, reason: 'generic_high_confidence' };
   }
   return { skip: false };
 }
@@ -1554,31 +2260,42 @@ export function analyzeQueryFacets(prompt: string): QueryFacets {
   const entities: string[] = [];
   const text = normalizeText(prompt);
 
-  if (/(倒计时|计时|还有多久|距离)/.test(prompt)) {
-    taskTags.add('countdown');
-    uiIntentTags.add('countdown');
-    uiIntentTags.add('single_card');
-    domainTags.add('time');
+  if (facetRegexBank.length > 0) {
+    for (const entry of facetRegexBank) {
+      if (entry.re.test(prompt)) {
+        if (entry.kind === 'domain') domainTags.add(entry.tag);
+        else if (entry.kind === 'task') taskTags.add(entry.tag);
+        else uiIntentTags.add(entry.tag);
+      }
+    }
+    if (/(观赛|看球|苏超|英超|中超|世界杯|NBA|比赛|联赛|开赛|球队|足球|篮球)/i.test(prompt)) domainTags.add('event');
+  } else {
+    if (/(倒计时|计时|还有多久|距离)/.test(prompt)) {
+      taskTags.add('countdown');
+      uiIntentTags.add('countdown');
+      uiIntentTags.add('single_card');
+      domainTags.add('time');
+    }
+    if (/(观赛|看球|苏超|英超|中超|世界杯|NBA|比赛|联赛|开赛|球队|足球|篮球)/i.test(prompt)) {
+      domainTags.add('sports');
+      domainTags.add('event');
+    }
+    if (/(演唱会|活动|发布会|会议|考试|马拉松|旅行|出差)/.test(prompt)) {
+      domainTags.add('event');
+    }
+    if (/(天气|温度|降雨|带伞|气温)/.test(prompt)) domainTags.add('weather');
+    if (/(打车|叫车|网约车|出租车)/.test(prompt)) domainTags.add('mobility');
+    if (/(耳机|音乐|播放|歌曲|AirPods)/i.test(prompt)) domainTags.add('media');
+    if (/(免打扰|会议|专注|勿扰|通知)/.test(prompt)) domainTags.add('focus');
+    if (/(账单|信用卡|还款|金额|房租)/.test(prompt)) domainTags.add('finance');
+    if (/(购物|商品|比价|买|价格|优惠)/.test(prompt)) domainTags.add('shopping');
+    if (/(清单|准备|待办)/.test(prompt)) taskTags.add('checklist');
+    if (/(提醒|通知|闹钟)/.test(prompt)) taskTags.add('reminder');
+    if (/(打开|关闭|开启|调高|调低|播放|发送|清理|冻结|改密)/.test(prompt)) taskTags.add('action');
+    if (/(表单|登记|收集|填写|报名)/.test(prompt)) uiIntentTags.add('form');
+    if (/(仪表盘|面板|概览|dashboard)/i.test(prompt)) uiIntentTags.add('dashboard');
+    if (/(时间线|流程|计划)/.test(prompt)) uiIntentTags.add('timeline');
   }
-  if (/(观赛|看球|苏超|英超|中超|世界杯|NBA|比赛|联赛|开赛|球队|足球|篮球)/i.test(prompt)) {
-    domainTags.add('sports');
-    domainTags.add('event');
-  }
-  if (/(演唱会|活动|发布会|会议|考试|马拉松|旅行|出差)/.test(prompt)) {
-    domainTags.add('event');
-  }
-  if (/(天气|温度|降雨|带伞|气温)/.test(prompt)) domainTags.add('weather');
-  if (/(打车|叫车|网约车|出租车)/.test(prompt)) domainTags.add('mobility');
-  if (/(耳机|音乐|播放|歌曲|AirPods)/i.test(prompt)) domainTags.add('media');
-  if (/(免打扰|会议|专注|勿扰|通知)/.test(prompt)) domainTags.add('focus');
-  if (/(账单|信用卡|还款|金额|房租)/.test(prompt)) domainTags.add('finance');
-  if (/(购物|商品|比价|买|价格|优惠)/.test(prompt)) domainTags.add('shopping');
-  if (/(清单|准备|待办)/.test(prompt)) taskTags.add('checklist');
-  if (/(提醒|通知|闹钟)/.test(prompt)) taskTags.add('reminder');
-  if (/(打开|关闭|开启|调高|调低|播放|发送|清理|冻结|改密)/.test(prompt)) taskTags.add('action');
-  if (/(表单|登记|收集|填写|报名)/.test(prompt)) uiIntentTags.add('form');
-  if (/(仪表盘|面板|概览|dashboard)/i.test(prompt)) uiIntentTags.add('dashboard');
-  if (/(时间线|流程|计划)/.test(prompt)) uiIntentTags.add('timeline');
 
   const entityPatterns = [
     /(苏超|英超|中超|世界杯|NBA)/i,
@@ -1673,6 +2390,44 @@ function inferSlot(key: string, prompt: string, prefabId: string): string {
   if (key === 'metric') return prompt.match(/(?:指标|展示)([^，。,?？]+)/)?.[1] ?? '';
   if (key === 'leagueName') return prompt.match(/(苏超|英超|中超|世界杯|NBA)/i)?.[1] ?? '';
   if (key === 'venue') return prompt.match(/(?:在|地点)([^，。,?？\s]+)/)?.[1] ?? '';
+  if (key === 'alarmTime') {
+    return (
+      prompt.match(/(?:明天|明早|今晚|今天)?\s*(?:早上|早晨|上午|下午|晚上)?\s*(\d{1,2})[:点时](\d{1,2})?/)?.[0]?.trim() ??
+      prompt.match(/(\d{1,2})\s*(?:点半|点)/)?.[0] ??
+      ''
+    );
+  }
+  if (key === 'alarmLabel') return prompt.match(/(?:叫醒|起床|开会|吃药).{0,8}/)?.[0]?.trim() ?? '';
+  if (key === 'repeatMode') return /(工作日|每天|工作日每天)/.test(prompt) ? prompt.match(/(工作日|每天)/)?.[1] ?? '' : '';
+  if (key === 'timerLabel') return prompt.match(/(?:番茄钟|计时|倒计时)([^，。,?？]+)/)?.[1]?.trim() ?? '';
+  if (key === 'medicationName') return prompt.match(/(?:吃|服|用)([^，。,?？\s]{2,8}药)/)?.[1] ?? prompt.match(/(降压药|维生素|感冒药|止痛药|消炎药)/)?.[1] ?? '';
+  if (key === 'doseTime') return prompt.match(/(早上|早晨|中午|晚上|睡前|饭后|饭前)/)?.[1] ?? '';
+  if (key === 'doseAmount') return prompt.match(/(\d+\s*(?:片|粒|袋|毫升|mg))/i)?.[1] ?? '';
+  if (key === 'amount') {
+    return (
+      prompt.match(/(\d+(?:\.\d+)?)\s*(杯|ml|毫升|瓶|杯水)/i)?.[0] ??
+      prompt.match(/(\d+(?:\.\d+)?)\s*(元|块|¥)/)?.[0] ??
+      prompt.match(/(\d+(?:\.\d+)?)/)?.[1] ?? ''
+    );
+  }
+  if (key === 'unit') return prompt.match(/(杯|ml|毫升|瓶|升|L)/i)?.[1] ?? '';
+  if (key === 'goal') return prompt.match(/(?:目标|每天.*?)(\d+\s*(?:杯|ml|毫升))/i)?.[1] ?? '';
+  if (key === 'activity') return prompt.match(/(跑步|跑步机|健身|走路|散步|骑行|瑜伽|游泳|锻炼)/)?.[1] ?? '';
+  if (key === 'steps') return prompt.match(/(\d{3,6})\s*步/)?.[1] ?? '';
+  if (key === 'calories') return prompt.match(/(\d+)\s*(?:大卡|卡路里|kcal|千卡)/i)?.[1] ?? '';
+  if (key === 'template') return prompt.match(/(?:回复|说)(稍后联系|收到|好的|没问题|马上处理)/)?.[1] ?? '';
+  if (key === 'shareContent') return prompt.replace(/^.*?(?:把|将|这段|这个)/, '').slice(0, 60).trim() ?? '';
+  if (key === 'channel') return prompt.match(/(微信|短信|邮件|QQ|钉钉)/)?.[1] ?? '';
+  if (key === 'totalAmount') return prompt.match(/(\d+(?:\.\d+)?)\s*(元|块|¥|人民币)/)?.[1] ?? prompt.match(/(\d+(?:\.\d+)?)/)?.[1] ?? '';
+  if (key === 'peopleCount') return prompt.match(/(\d+)\s*(?:个人|人)/)?.[1] ?? '';
+  if (key === 'expression') return prompt.replace(/.*(换算|等于|转成|转换)/, '').slice(0, 40).trim() ?? prompt.slice(0, 40);
+  if (key === 'fromUnit') return prompt.match(/(公里|英里|千米|米|厘米|英寸|斤|磅|千克|克|摄氏|华氏|度)/)?.[1] ?? '';
+  if (key === 'toUnit') {
+    const afterTo = prompt.match(/(?:转|换算|等于)\s*(?:多少)?\s*(公里|英里|千米|米|厘米|英寸|斤|磅|千克|克|摄氏|华氏|度)/)?.[1];
+    return afterTo ?? '';
+  }
+  if (key === 'qrTarget') return prompt.match(/(扫码|二维码|扫一扫)/)?.[1] ?? '';
+  if (key === 'timezone') return prompt.match(/(UTC|GMT|[亚太美欧]+(?:标准|东部|西部)?时间?)/)?.[1] ?? '';
   if (prefabId.startsWith('generic.')) return prompt.slice(0, 40);
   return '';
 }

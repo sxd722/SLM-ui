@@ -31,6 +31,9 @@ export interface ModelProfile {
   gpuLayers?: number;
   estimatedParamsB?: number;
   estimatedRamGB?: number;
+  generationTimeoutMs?: number;
+  modelFamily?: 'qwen2.5' | 'qwen3.5' | 'gemma';
+  role?: 'raw' | 'planner' | 'task-card' | 'prefab' | 'orchestrator';
   description?: string;
 }
 

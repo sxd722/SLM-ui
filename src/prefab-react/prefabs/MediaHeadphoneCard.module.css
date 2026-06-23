@@ -1,0 +1,38 @@
+.card {
+  background:
+    radial-gradient(circle at 12% 8%, rgba(244, 114, 182, 0.28), transparent 36%),
+    radial-gradient(circle at 92% 96%, rgba(139, 92, 246, 0.26), transparent 42%),
+    linear-gradient(150deg, #2e1065, #4c1d95 45%, #6b21a8 78%, #831843);
+}
+.shell[data-size="tiny"] .card { background: linear-gradient(150deg, #2e1065, #6b21a8); }
+
+.head { display: flex; align-items: center; gap: 12px; }
+.art { position: relative; display: grid; place-items: center; width: 56px; height: 56px; border-radius: 16px;
+  background: linear-gradient(135deg, #f472b6, #8b5cf6 60%, #6366f1);
+  box-shadow: 0 12px 28px rgba(88, 28, 135, 0.55), inset 0 0 16px rgba(255, 255, 255, 0.18); color: #fdf4ff; overflow: hidden; }
+.art::after { content: ''; position: absolute; inset: 0; border-radius: 16px;
+  background: radial-gradient(circle at 30% 25%, rgba(255, 255, 255, 0.4), transparent 45%); }
+.shell[data-size="medium"] .art { width: 46px; height: 46px; border-radius: 14px; }
+.shell[data-size="tiny"] .art { width: 34px; height: 34px; border-radius: 11px; }
+.head strong, .head span { display: block; }
+.head strong { font-size: 15px; color: #fdf4ff; }
+.shell[data-size="tiny"] .head strong { font-size: 13px; }
+.head span { margin-top: 2px; font-size: 10px; color: #ddd6fe; }
+
+.device { display: inline-flex; align-items: center; gap: 5px; margin-top: 6px; padding: 3px 8px; border-radius: 99px;
+  font-size: 9px; letter-spacing: .04em; text-transform: uppercase; color: #e9d5ff;
+  background: rgba(76, 29, 149, 0.4); border: 1px solid rgba(216, 180, 254, 0.3); }
+.device.on { color: #bbf7d0; background: rgba(20, 83, 45, 0.32); border-color: rgba(134, 239, 172, 0.3); }
+
+.controls { display: flex; align-items: center; gap: 10px; }
+.playMain { display: grid; width: 46px; height: 46px; place-items: center; border-radius: 50%;
+  background: linear-gradient(135deg, #fdf4ff, #f0abfc); color: #6b21a8;
+  box-shadow: 0 8px 20px rgba(192, 38, 211, 0.4); transition: transform .18s ease; }
+.playMain:active { transform: scale(0.94); }
+.shell[data-size="medium"] .playMain { width: 40px; height: 40px; }
+.shell[data-size="tiny"] .playMain { width: 34px; height: 34px; }
+.volume { display: flex; align-items: center; gap: 7px; flex: 1; color: #e9d5ff; }
+.volume input { width: 100%; accent-color: #f0abfc; height: 4px; }
+.volume b { font: 600 11px ui-monospace, monospace; min-width: 28px; text-align: right; }
+
+@media (prefers-reduced-motion: reduce) { .playMain { transition: none !important; } }

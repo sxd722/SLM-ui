@@ -1,0 +1,278 @@
+{
+  "$schema": "prefab-registry.0.1",
+  "description": "Base prefab registry (24 entries). Loaded and merged with registry-additions.json at startup. renderConfig drives the H5 renderer so new prefabs need zero renderer edits. renderConfig.tone maps to a CSS card class; renderConfig.fields lists slot keys shown in order; renderConfig.note is an optional safety/placeholder caption.",
+  "prefabs": [
+    {
+      "intentId": "time.countdown", "prefabId": "time.countdown_card", "title": "倒计时卡片",
+      "description": "为日期、考试、发布、纪念日等事件生成倒计时卡片；没有目标时间时显示待补充。",
+      "bundleId": "single_card", "requiredSlots": ["eventName"], "optionalSlots": ["targetDate", "targetTime", "leagueName"],
+      "examples": ["给6月28日马拉松做一个倒计时", "产品发布会倒计时", "明天考试倒计时"],
+      "keywords": ["倒计时", "计时", "距离", "还有多久", "发布会", "考试", "纪念日"],
+      "riskLevel": "low",
+      "tags": { "domainTags": ["time", "event"], "taskTags": ["countdown"], "uiIntentTags": ["single_card", "countdown"], "dataNeeds": ["user_context"] },
+      "renderConfig": { "tone": "green", "fields": ["eventName", "targetDate", "targetTime", "leagueName"], "note": "当前只展示用户给定信息；缺少开赛时间时不计算虚假倒计时。" }
+    },
+    {
+      "intentId": "event.countdown", "prefabId": "event.countdown_card", "title": "活动倒计时",
+      "description": "为演出、比赛、会议、发布等活动生成观赛/参与倒计时卡片。",
+      "bundleId": "single_card", "requiredSlots": ["eventName"], "optionalSlots": ["targetDate", "venue"],
+      "examples": ["演唱会开场倒计时", "明天会议倒计时", "活动开始前提醒我"],
+      "keywords": ["活动", "演唱会", "会议", "比赛", "开场", "开始", "倒计时", "观赛"],
+      "riskLevel": "low",
+      "tags": { "domainTags": ["event"], "taskTags": ["countdown", "reminder"], "uiIntentTags": ["single_card", "countdown"], "dataNeeds": ["user_context"] },
+      "renderConfig": { "tone": "green", "fields": ["eventName", "targetDate", "venue"], "note": "当前只展示用户给定信息；缺少开赛时间时不计算虚假倒计时。" }
+    },
+    {
+      "intentId": "sports.watch.countdown", "prefabId": "sports.watch_countdown", "title": "观赛倒计时",
+      "description": "为体育赛事、联赛、球队比赛生成观赛倒计时；不伪造开赛时间或比分。",
+      "bundleId": "single_card", "requiredSlots": ["eventName"], "optionalSlots": ["targetDate", "leagueName", "homeTeam", "awayTeam"],
+      "examples": ["生成一场苏超观赛倒计时", "世界杯观赛倒计时", "湖人勇士比赛开始倒计时"],
+      "keywords": ["苏超", "英超", "中超", "世界杯", "NBA", "观赛", "看球", "比赛", "联赛", "足球", "篮球", "倒计时", "开赛"],
+      "riskLevel": "low",
+      "tags": { "domainTags": ["sports", "event"], "taskTags": ["countdown"], "uiIntentTags": ["single_card", "countdown"], "dataNeeds": ["user_context"] },
+      "renderConfig": { "tone": "green", "fields": ["eventName", "targetDate", "leagueName"], "note": "当前只展示用户给定信息；缺少开赛时间时不计算虚假倒计时。" },
+      "contentContract": {
+        "requiredProviderType": "event_schedule",
+        "subjectRole": "sports_event",
+        "defaultFieldRoles": ["event", "target_time", "participants", "reminder_status"],
+        "minSubjects": 1,
+        "minFields": 3,
+        "maxFields": 4
+      }
+    },
+    {
+      "intentId": "care.proactive.message", "prefabId": "care.proactive_message", "title": "主动关怀建议",
+      "description": "天气、健康、出行异常时生成一条待确认的关怀消息。",
+      "bundleId": "card_with_confirm", "requiredSlots": ["target", "reason"], "optionalSlots": ["channel", "messageTone"],
+      "examples": ["天气突然降温提醒妈妈", "暴雨给家人发微信提醒", "帮我关心一下朋友别忘带伞"],
+      "keywords": ["关怀", "亲人", "家人", "妈妈", "老妈", "朋友", "提醒", "微信", "短信", "降温", "暴雨"],
+      "riskLevel": "medium",
+      "tags": { "domainTags": ["care"], "taskTags": ["draft"], "uiIntentTags": ["confirm"], "dataNeeds": ["user_context"] },
+      "renderConfig": { "tone": "warm", "fields": ["target", "reason"], "note": "请确认后再发送关怀消息，系统不会自动发送。" }
+    },
+    {
+      "intentId": "mobility.ride.hailing", "prefabId": "mobility.ride_hailing", "title": "出行确认",
+      "description": "根据目的地和出行原因展示叫车确认卡；没有真实运力数据时显示待接入状态。",
+      "bundleId": "card_with_confirm", "requiredSlots": ["destination"], "optionalSlots": ["origin", "reason"],
+      "examples": ["下雨了帮我打车去公司", "去机场叫车", "帮我生成打车卡片"],
+      "keywords": ["打车", "叫车", "网约车", "出租车", "公司", "机场", "目的地", "下雨"],
+      "riskLevel": "high",
+      "tags": { "domainTags": ["mobility"], "taskTags": ["action"], "uiIntentTags": ["confirm"], "dataNeeds": ["external_provider"] },
+      "renderConfig": { "tone": "cyan", "fields": ["destination", "origin"] }
+    },
+    {
+      "intentId": "device.system.governance", "prefabId": "device.system_governance", "title": "系统治理",
+      "description": "电量、存储、网络、隐私等设备问题的一键治理确认卡。",
+      "bundleId": "card_with_confirm", "requiredSlots": ["issue"], "optionalSlots": ["severity", "suggestionAction"],
+      "examples": ["电量低开启省电", "存储空间不足清理缓存", "屏幕使用太久提醒休息"],
+      "keywords": ["电量", "省电", "存储", "内存", "清理", "屏幕", "网络", "隐私", "设备"],
+      "riskLevel": "medium",
+      "tags": { "domainTags": ["device"], "taskTags": ["action"], "uiIntentTags": ["confirm"], "dataNeeds": ["user_context"] },
+      "renderConfig": { "tone": "amber", "fields": ["issue", "suggestionAction"] }
+    },
+    {
+      "intentId": "sports.live.companion", "prefabId": "sports.live_companion", "title": "赛事实时伴随",
+      "description": "展示赛事、球队和实时数据缺失态；不伪造比分。",
+      "bundleId": "dashboard_stack", "requiredSlots": ["matchName"], "optionalSlots": ["homeTeam", "awayTeam"],
+      "examples": ["湖人勇士比分", "NBA比赛实时卡片", "世界杯赛程伴随"],
+      "keywords": ["比赛", "比分", "NBA", "足球", "篮球", "赛程", "湖人", "勇士"],
+      "riskLevel": "low",
+      "tags": { "domainTags": ["sports"], "taskTags": [], "uiIntentTags": ["dashboard"], "dataNeeds": ["external_provider"] },
+      "renderConfig": { "tone": "green", "fields": ["matchName"], "note": "比分和赛况需要实时体育数据源。" }
+    },
+    {
+      "intentId": "media.audio.play", "prefabId": "media.headphone_music", "title": "耳机音乐控制",
+      "description": "耳机连接后展示音乐控制卡；仅展示用户给出的歌曲和设备。",
+      "bundleId": "single_card", "requiredSlots": ["deviceName"], "optionalSlots": ["songName", "artist", "playState"],
+      "examples": ["AirPods连接后播放音乐", "耳机连接放一首歌", "播放Blinding Lights"],
+      "keywords": ["耳机", "AirPods", "音乐", "播放", "歌曲", "暂停", "音量"],
+      "riskLevel": "low",
+      "tags": { "domainTags": ["media"], "taskTags": ["action"], "uiIntentTags": ["single_card"], "dataNeeds": ["user_context"] },
+      "renderConfig": { "tone": "purple", "fields": ["deviceName", "songName", "artist"], "actions": ["播放", "暂停", "下一首"] }
+    },
+    {
+      "intentId": "health.sleep.nudge", "prefabId": "health.sleep_nudge", "title": "睡眠提醒",
+      "description": "展示睡眠不足提醒和助眠确认，不生成医疗结论。",
+      "bundleId": "card_with_confirm", "requiredSlots": ["sleepHours"], "optionalSlots": ["suggestion", "targetBedtime"],
+      "examples": ["昨晚只睡了5小时提醒早睡", "睡眠不足生成助眠卡片"],
+      "keywords": ["睡眠", "早睡", "助眠", "休息", "熬夜", "健康"],
+      "riskLevel": "medium",
+      "tags": { "domainTags": ["health"], "taskTags": ["reminder"], "uiIntentTags": ["confirm"], "dataNeeds": ["user_context"] },
+      "renderConfig": { "tone": "indigo", "fields": ["sleepHours", "suggestion", "targetBedtime"], "fieldLabels": { "sleepHours": "睡眠时长" } }
+    },
+    {
+      "intentId": "focus.dnd.start", "prefabId": "focus.dnd_session", "title": "智能免打扰",
+      "description": "根据会议或深度工作日程生成免打扰状态卡。",
+      "bundleId": "single_card", "requiredSlots": ["eventName"], "optionalSlots": ["duration", "allowedContacts"],
+      "examples": ["会议期间打开免打扰", "架构评审会1小时免打扰", "深度工作勿扰"],
+      "keywords": ["免打扰", "会议", "日程", "专注", "勿扰", "拦截", "通知"],
+      "riskLevel": "medium",
+      "tags": { "domainTags": ["focus"], "taskTags": ["action"], "uiIntentTags": ["single_card"], "dataNeeds": ["user_context"] },
+      "renderConfig": { "tone": "violet", "fields": ["eventName", "duration", "allowedContacts"] },
+      "contentContract": {
+        "requiredProviderType": "device_do_not_disturb",
+        "subjectRole": "focus_session",
+        "defaultFieldRoles": ["duration", "allowed_callers", "confirmation_status"],
+        "minSubjects": 1,
+        "minFields": 2,
+        "maxFields": 3
+      }
+    },
+    {
+      "intentId": "weather.action", "prefabId": "weather.action_advice", "title": "天气行动建议",
+      "description": "基于城市、日期和用户目标展示天气数据源缺失态与行动建议入口。",
+      "bundleId": "dashboard_stack", "requiredSlots": ["city"], "optionalSlots": ["date", "action"],
+      "examples": ["上海今天带伞吗", "明天北京天气行动卡", "降温提醒穿衣"],
+      "keywords": ["天气", "温度", "降雨", "带伞", "气温", "穿衣", "城市"],
+      "riskLevel": "low",
+      "tags": { "domainTags": ["weather"], "taskTags": [], "uiIntentTags": ["dashboard"], "dataNeeds": ["external_provider"] },
+      "renderConfig": { "tone": "blue", "fields": ["city", "date"], "note": "天气事实需要真实天气数据源，当前只展示意图和待接入状态。" },
+      "contentContract": {
+        "requiredProviderType": "weather_forecast",
+        "subjectRole": "weather_location",
+        "defaultFieldRoles": ["precipitation", "wind", "feels_like"],
+        "minSubjects": 1,
+        "minFields": 3,
+        "maxFields": 3
+      }
+    },
+    {
+      "intentId": "home.iot.control", "prefabId": "home.iot_control", "title": "智能家居控制",
+      "description": "空调、灯、窗帘等设备控制确认卡；不直接执行真实设备动作。",
+      "bundleId": "card_with_confirm", "requiredSlots": ["deviceName", "action"], "optionalSlots": ["room"],
+      "examples": ["回家前打开空调", "关闭客厅灯", "调高卧室温度"],
+      "keywords": ["空调", "灯", "窗帘", "家居", "打开", "关闭", "温度", "房间"],
+      "riskLevel": "high",
+      "tags": { "domainTags": ["home"], "taskTags": ["action"], "uiIntentTags": ["confirm"], "dataNeeds": ["user_context"] },
+      "renderConfig": { "tone": "orange", "fields": ["deviceName", "action", "room"] }
+    },
+    {
+      "intentId": "shopping.decision", "prefabId": "shopping.price_decision", "title": "购物决策",
+      "description": "商品、预算、比较维度和购买确认；无实时价格时显示数据源缺失。",
+      "bundleId": "dashboard_stack", "requiredSlots": ["product"], "optionalSlots": ["budget", "criteria"],
+      "examples": ["耳机降价了买不买", "对比两款手机", "帮我判断这个商品值得买吗"],
+      "keywords": ["购物", "商品", "买", "比价", "价格", "预算", "优惠", "值得"],
+      "riskLevel": "medium",
+      "tags": { "domainTags": ["shopping"], "taskTags": ["compare"], "uiIntentTags": ["dashboard"], "dataNeeds": ["external_provider"] },
+      "renderConfig": { "tone": "pink", "fields": ["product", "budget"], "note": "实时价格/库存需要电商数据源。" },
+      "contentContract": {
+        "requiredProviderType": "product_catalog",
+        "subjectRole": "product",
+        "defaultFieldRoles": ["price"],
+        "minSubjects": 1,
+        "minFields": 3,
+        "maxFields": 4
+      }
+    },
+    {
+      "intentId": "finance.bill.reminder", "prefabId": "finance.bill_reminder", "title": "账单提醒",
+      "description": "账单到期、金额和风险提醒；资金动作必须确认。",
+      "bundleId": "card_with_confirm", "requiredSlots": ["billName"], "optionalSlots": ["amount", "dueDate"],
+      "examples": ["信用卡账单快到期", "提醒我还花呗", "房租到期提醒"],
+      "keywords": ["账单", "信用卡", "还款", "到期", "金额", "房租", "花呗"],
+      "riskLevel": "high",
+      "tags": { "domainTags": ["finance"], "taskTags": ["reminder"], "uiIntentTags": ["confirm"], "dataNeeds": ["user_context"] },
+      "renderConfig": { "tone": "red", "fields": ["billName", "amount", "dueDate"] }
+    },
+    {
+      "intentId": "communication.reply.draft", "prefabId": "communication.reply_draft", "title": "回复草稿",
+      "description": "为消息生成待确认回复草稿，用户确认前不发送。",
+      "bundleId": "form_then_result", "requiredSlots": ["recipient", "topic"], "optionalSlots": ["tone", "channel"],
+      "examples": ["帮我回复老板今晚会议", "给客户写个确认回复", "礼貌回复朋友"],
+      "keywords": ["回复", "老板", "客户", "消息", "草稿", "微信", "邮件", "语气"],
+      "riskLevel": "medium",
+      "tags": { "domainTags": ["communication"], "taskTags": ["draft"], "uiIntentTags": ["form"], "dataNeeds": ["user_context"] },
+      "renderConfig": { "tone": "slate", "fields": ["recipient", "topic", "tone"] }
+    },
+    {
+      "intentId": "security.privacy.alert", "prefabId": "security.privacy_alert", "title": "安全提醒",
+      "description": "异地登录、权限风险、改密冻结等安全建议。",
+      "bundleId": "card_with_confirm", "requiredSlots": ["issue"], "optionalSlots": ["account", "deviceName"],
+      "examples": ["发现异地登录怎么办", "账号安全提醒", "应用权限异常"],
+      "keywords": ["安全", "隐私", "登录", "异地", "账号", "密码", "权限", "冻结"],
+      "riskLevel": "high",
+      "tags": { "domainTags": ["security"], "taskTags": ["action"], "uiIntentTags": ["confirm"], "dataNeeds": ["user_context"] },
+      "renderConfig": { "tone": "red", "fields": ["issue", "account"] }
+    },
+    {
+      "intentId": "checklist.preparation", "prefabId": "checklist.preparation", "title": "准备清单",
+      "description": "为考试、马拉松、旅行、会议等生成待办清单结构。",
+      "bundleId": "timeline_flow", "requiredSlots": ["eventName"], "optionalSlots": ["targetDate"],
+      "examples": ["明天马拉松准备清单", "出差前准备事项", "考试前要准备什么"],
+      "keywords": ["清单", "准备", "待办", "马拉松", "考试", "出差", "旅行"],
+      "riskLevel": "low",
+      "tags": { "domainTags": ["event"], "taskTags": ["checklist"], "uiIntentTags": ["timeline"], "dataNeeds": ["user_context"] },
+      "renderConfig": { "tone": "green", "fields": ["eventName", "targetDate"], "note": "请补充真实清单项或接入日程上下文", "list": ["请补充真实清单项或接入日程上下文"] }
+    },
+    {
+      "intentId": "generic.status", "prefabId": "generic.status_card", "title": "通用状态卡",
+      "description": "展示一个状态、原因和下一步。",
+      "bundleId": "single_card", "requiredSlots": ["topic"], "optionalSlots": ["status"],
+      "examples": ["帮我生成状态卡", "展示当前进展"],
+      "keywords": ["状态", "进展", "概览"],
+      "riskLevel": "low",
+      "tags": { "domainTags": ["generic"], "taskTags": [], "uiIntentTags": ["single_card"], "dataNeeds": ["user_context"] },
+      "renderConfig": { "tone": "neutral", "fields": ["topic", "status"] }
+    },
+    {
+      "intentId": "generic.action", "prefabId": "generic.action_card", "title": "通用行动卡",
+      "description": "展示目标、行动和确认按钮。",
+      "bundleId": "card_with_confirm", "requiredSlots": ["action"], "optionalSlots": ["target"],
+      "examples": ["帮我做一个操作卡片", "生成一个一键处理入口"],
+      "keywords": ["操作", "行动", "一键", "处理"],
+      "riskLevel": "medium",
+      "tags": { "domainTags": ["generic"], "taskTags": ["action"], "uiIntentTags": ["confirm"], "dataNeeds": ["user_context"] },
+      "renderConfig": { "tone": "neutral", "fields": ["action", "target"] }
+    },
+    {
+      "intentId": "generic.form", "prefabId": "generic.form_card", "title": "通用表单卡",
+      "description": "收集用户需要补充的信息。",
+      "bundleId": "form_then_result", "requiredSlots": ["topic"], "optionalSlots": ["field"],
+      "examples": ["做一个登记表单", "收集报名信息"],
+      "keywords": ["表单", "登记", "收集", "填写", "报名"],
+      "riskLevel": "low",
+      "tags": { "domainTags": ["generic"], "taskTags": ["form"], "uiIntentTags": ["form"], "dataNeeds": ["user_context"] },
+      "renderConfig": { "tone": "neutral", "fields": ["topic", "field"] }
+    },
+    {
+      "intentId": "generic.comparison", "prefabId": "generic.comparison_card", "title": "通用对比卡",
+      "description": "对比多个候选项；无数据时提示需提供候选。",
+      "bundleId": "dashboard_stack", "requiredSlots": ["topic"], "optionalSlots": ["criteria"],
+      "examples": ["帮我对比两个方案", "比较不同选择"],
+      "keywords": ["对比", "比较", "方案", "选择"],
+      "riskLevel": "low",
+      "tags": { "domainTags": ["generic"], "taskTags": ["compare"], "uiIntentTags": ["dashboard"], "dataNeeds": ["user_context"] },
+      "renderConfig": { "tone": "neutral", "fields": ["topic", "criteria"] }
+    },
+    {
+      "intentId": "generic.timeline", "prefabId": "generic.timeline_card", "title": "通用时间线卡",
+      "description": "展示事件进度或计划安排。",
+      "bundleId": "timeline_flow", "requiredSlots": ["eventName"], "optionalSlots": ["targetDate"],
+      "examples": ["做一个项目时间线", "安排今天的计划"],
+      "keywords": ["时间线", "计划", "安排", "流程"],
+      "riskLevel": "low",
+      "tags": { "domainTags": ["generic"], "taskTags": ["timeline"], "uiIntentTags": ["timeline"], "dataNeeds": ["user_context"] },
+      "renderConfig": { "tone": "neutral", "fields": ["eventName", "targetDate"] }
+    },
+    {
+      "intentId": "generic.dashboard", "prefabId": "generic.dashboard_card", "title": "通用仪表盘",
+      "description": "聚合多个指标；缺数据时显示待接入。",
+      "bundleId": "dashboard_stack", "requiredSlots": ["topic"], "optionalSlots": ["metric"],
+      "examples": ["生成一个仪表盘", "做一个概览面板"],
+      "keywords": ["仪表盘", "面板", "概览", "指标"],
+      "riskLevel": "low",
+      "tags": { "domainTags": ["generic"], "taskTags": ["dashboard"], "uiIntentTags": ["dashboard"], "dataNeeds": ["user_context"] },
+      "renderConfig": { "tone": "neutral", "fields": ["topic", "metric"] }
+    },
+    {
+      "intentId": "generic.clarify", "prefabId": "generic.clarify_card", "title": "需求澄清",
+      "description": "当无法确定需求时，请用户补充目标、数据和动作。",
+      "bundleId": "form_then_result", "requiredSlots": ["topic"], "optionalSlots": [],
+      "examples": ["我想做个东西", "帮我弄一下"],
+      "keywords": ["帮助", "生成", "卡片", "界面"],
+      "riskLevel": "low",
+      "tags": { "domainTags": ["generic"], "taskTags": [], "uiIntentTags": ["form"], "dataNeeds": ["user_context"] },
+      "renderConfig": { "tone": "neutral", "fields": ["topic"] }
+    }
+  ]
+}

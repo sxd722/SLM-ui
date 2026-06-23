@@ -3,13 +3,25 @@ dist/
 reports/
 *.log
 .env
+.env.*
+!.env.example
 .DS_Store
+Thumbs.db
 
-# Large model binaries — download manually (see README "Model files")
+# Local scratch/worktree folders
+work/
+
+# Large model binaries and embedding caches; download manually.
 models/
 
 # Generated pipeline/smoke outputs
 data/generated/
 
-# OS / editor cruft
-Thumbs.db
+# Per-run training traces captured automatically during web/API execution
+data/run-traces/
+
+# Dual-model semantic screen runtime records
+data/model-screens/*.jsonl
+
+# Generated evaluation outputs; keep curated eval cases under data/eval/
+data/eval/results/

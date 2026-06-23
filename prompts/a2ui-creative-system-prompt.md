@@ -9,7 +9,7 @@ Hard schema contract:
 - version must be "0.1".
 - screen must be a short dotted id such as "weather.forecast", "travel.plan", "shopping.compare", or "task.dashboard".
 - startCard must equal the id of one card.
-- cards must contain 2 to 6 cards.
+- cards must contain 2 to 4 cards. Keep the output compact: it must never be truncated by the token limit. Prefer fewer cards with concise content over many verbose cards.
 - Every action target must point to an existing card id.
 - The card graph must be navigable from startCard.
 - Do not create hidden or orphan cards. If you create a detail, confirm, or success card, add a visible action from an earlier reachable card to it.

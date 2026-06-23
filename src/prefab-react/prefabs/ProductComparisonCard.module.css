@@ -1,0 +1,49 @@
+.card {
+  background:
+    radial-gradient(circle at 88% 6%, rgba(148, 163, 184, 0.22), transparent 38%),
+    linear-gradient(155deg, #0f172a, #1e293b 48%, #334155 80%, #1e293b);
+}
+.shell[data-size="tiny"] .card { background: linear-gradient(155deg, #0f172a, #334155); }
+
+.head { display: flex; align-items: center; gap: 11px; }
+.matrixIcon { display: grid; place-items: center; width: 42px; height: 42px; border-radius: 14px;
+  background: linear-gradient(135deg, rgba(148, 163, 184, 0.35), rgba(100, 116, 139, 0.22));
+  box-shadow: 0 8px 22px rgba(15, 23, 42, 0.5); color: #e2e8f0; }
+.head strong, .head span { display: block; }
+.head strong { font-size: 15px; color: #f1f5f9; }
+.shell[data-size="tiny"] .head strong { font-size: 13px; }
+.head span { margin-top: 2px; font-size: 10px; color: #cbd5e1; }
+
+/* Comparison matrix — horizontally scrollable on narrow screens, never widens the phone container. */
+.matrixWrap { overflow-x: auto; margin-top: 4px; -webkit-overflow-scrolling: touch; }
+.matrix { border-collapse: separate; border-spacing: 0; width: 100%; min-width: 280px; font-size: 10px; }
+.matrix th, .matrix td { padding: 8px 9px; text-align: left; white-space: nowrap; border-bottom: 1px solid rgba(148, 163, 184, 0.14); }
+.matrix thead th { color: #94a3b8; font-weight: 600; font-size: 9px; letter-spacing: .03em; text-transform: uppercase; position: sticky; top: 0; }
+.matrix tbody tr:hover { background: rgba(148, 163, 184, 0.06); }
+.matrix tbody th { color: #e2e8f0; font-weight: 700; font-size: 11px; }
+.matrix td { color: #cbd5e1; }
+.matrix td.missing { color: #f87171; font-style: italic; }
+.matrix td.num { font-family: ui-monospace, monospace; color: #f1f5f9; }
+
+/* Compact matrix for medium. */
+.shell[data-size="medium"] .matrix th, .shell[data-size="medium"] .matrix td { padding: 6px 7px; }
+
+/* Tiny summary — no matrix, just counts. */
+.summary { display: flex; align-items: center; gap: 14px; margin-top: 4px; }
+.summary b { font-size: 22px; color: #f1f5f9; line-height: 1; }
+.summary p { margin: 0; font-size: 10px; color: #94a3b8; }
+
+/* Dimension editor — toggle visibility of fields from the capability manifest only. */
+.editor { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 11px; padding-top: 10px; border-top: 1px dashed rgba(148, 163, 184, 0.18); }
+.editor button { display: inline-flex; align-items: center; gap: 4px; padding: 4px 9px; border-radius: 99px;
+  border: 1px solid rgba(148, 163, 184, 0.22); background: transparent; color: #94a3b8;
+  font-size: 9px; font-weight: 600; transition: background .15s ease, color .15s ease, border-color .15s ease; }
+.editor button:hover { background: rgba(148, 163, 184, 0.1); }
+.editor button.on { background: linear-gradient(135deg, #94a3b8, #64748b); color: #0f172a; border-color: transparent; }
+.editorLabel { font-size: 9px; color: #64748b; align-self: center; margin-right: 2px; letter-spacing: .02em; }
+
+.provenance { display: inline-flex; align-items: center; gap: 5px; margin-top: 8px; padding: 3px 8px; border-radius: 99px;
+  font-size: 9px; letter-spacing: .04em; text-transform: uppercase; color: #fde68a;
+  background: rgba(120, 53, 15, 0.32); border: 1px solid rgba(251, 191, 36, 0.3); }
+
+@media (prefers-reduced-motion: reduce) { .editor button { transition: none !important; } }

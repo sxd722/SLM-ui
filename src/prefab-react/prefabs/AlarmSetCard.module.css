@@ -1,0 +1,38 @@
+.card {
+  background:
+    radial-gradient(circle at 86% 12%, rgba(251, 191, 36, 0.26), transparent 36%),
+    radial-gradient(circle at 10% 92%, rgba(99, 102, 241, 0.22), transparent 42%),
+    linear-gradient(155deg, #1e1b4b, #312e81 48%, #3730a3 80%, #4338ca);
+}
+.shell[data-size="tiny"] .card { background: linear-gradient(155deg, #1e1b4b, #4338ca); }
+
+.head { display: flex; align-items: center; gap: 11px; }
+.clockIcon { display: grid; place-items: center; width: 42px; height: 42px; border-radius: 14px;
+  background: linear-gradient(135deg, rgba(251, 191, 36, 0.35), rgba(245, 158, 11, 0.22));
+  box-shadow: 0 8px 22px rgba(30, 27, 75, 0.5); color: #fef3c7; }
+.head strong, .head span { display: block; }
+.head strong { font-size: 15px; color: #e0e7ff; }
+.shell[data-size="tiny"] .head strong { font-size: 13px; }
+.head span { margin-top: 2px; font-size: 10px; color: #c7d2fe; }
+.ring { margin-left: auto; color: #fbbf24; animation: ring 1.5s ease-in-out infinite; transform-origin: top center; }
+
+.face { position: relative; display: flex; align-items: baseline; gap: 8px; margin-top: 2px; }
+.time { font: 700 44px/1 ui-monospace, monospace; letter-spacing: .04em; color: #f8fafc;
+  text-shadow: 0 6px 18px rgba(67, 56, 202, 0.5); }
+.shell[data-size="medium"] .time { font-size: 38px; }
+.shell[data-size="tiny"] .time { font-size: 26px; }
+.meridiem { font-size: 11px; color: #a5b4fc; letter-spacing: .08em; }
+
+.repeat { display: flex; align-items: center; gap: 6px; margin-top: 14px; }
+.repeat > svg { color: #c7d2fe; }
+.repeat button { padding: 6px 10px; border: 0; border-radius: 10px; background: rgba(255, 255, 255, 0.08);
+  color: #c7d2fe; font-size: 9px; font-weight: 600; transition: background .15s ease, color .15s ease; }
+.repeat button:hover { background: rgba(255, 255, 255, 0.13); }
+.repeat .selected { background: linear-gradient(135deg, #fde68a, #fbbf24); color: #312e81; }
+
+.enabledTag { display: inline-flex; align-items: center; gap: 5px; margin-top: 10px; padding: 3px 8px; border-radius: 99px;
+  font-size: 9px; letter-spacing: .04em; text-transform: uppercase; color: #bbf7d0;
+  background: rgba(20, 83, 45, 0.32); border: 1px solid rgba(134, 239, 172, 0.3); }
+
+@keyframes ring { 0%, 100% { transform: rotate(0deg); } 25% { transform: rotate(-12deg); } 75% { transform: rotate(12deg); } }
+@media (prefers-reduced-motion: reduce) { .ring { animation: none !important; } .repeat button { transition: none !important; } }

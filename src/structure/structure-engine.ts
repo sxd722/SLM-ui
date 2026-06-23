@@ -1,4 +1,6 @@
 import { performance } from 'node:perf_hooks';
+import path from 'node:path';
+import fs from 'node:fs';
 import { z } from 'zod';
 import {
   generateArkUI,
@@ -162,6 +164,38 @@ const uiPatternIds = new Set<UIPatternId>([
   'itinerary_flow',
   'mixed_stack'
 ]);
+
+interface PrefabPatternMap {
+  patternByPrefab: Record<string, UIPatternId>;
+  patternByBundle: Record<string, UIPatternId>;
+}
+
+let prefabPatternMapCache: PrefabPatternMap | null | undefined;
+function prefabPatternMap(): PrefabPatternMap | undefined {
+  if (prefabPatternMapCache !== undefined) return prefabPatternMapCache ?? undefined;
+  try {
+    const filePath = path.join(process.cwd(), 'data', 'prefabs', 'prefab-to-pattern.json');
+    if (!fs.existsSync(filePath)) {
+      prefabPatternMapCache = null;
+      return undefined;
+    }
+    const raw = JSON.parse(fs.readFileSync(filePath, 'utf8')) as PrefabPatternMap;
+    prefabPatternMapCache = {
+      patternByPrefab: raw.patternByPrefab ?? {},
+      patternByBundle: raw.patternByBundle ?? {}
+    };
+    return prefabPatternMapCache;
+  } catch {
+    prefabPatternMapCache = null;
+    return undefined;
+  }
+}
+
+export function uiPatternIdForPrefab(prefabId: string, bundleId?: string): UIPatternId | undefined {
+  const map = prefabPatternMap();
+  if (!map) return undefined;
+  return map.patternByPrefab[prefabId] ?? (bundleId ? map.patternByBundle[bundleId] : undefined);
+}
 
 export async function generateStructure(
   request: GenerationRequest,

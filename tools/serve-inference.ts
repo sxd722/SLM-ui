@@ -18,6 +18,8 @@ import {
   prefabRequestSchema,
   prefabToolCallSchema,
   registry,
+  registryHealth,
+  resolveIntentPrefabIds,
   warmupPrefabRetrieval
 } from '../src/prefab/prefab-engine';
 import {
@@ -27,6 +29,8 @@ import {
   qwenOrchestratorFallbackRequestSchema,
   qwenOrchestratorRequestSchema
 } from '../src/orchestrator/qwen-orchestrator';
+import { generateModelScreen } from '../src/model-screen/model-screen-engine';
+import { modelScreenRequestSchema } from '../src/model-screen/model-screen-types';
 
 const port = Number(readArg('--port') ?? process.env.A2UI_API_PORT ?? '8787');
 const configPath = readArg('--config') ?? 'config/models.json';
@@ -56,6 +60,15 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    // Registry integrity + per-file load status. Surfaces silent-fallback risk:
+    // if registry JSON is missing/corrupt the engine degrades to the built-in
+    // set, which looks like "broken retriever" but is really a startup-path
+    // problem. The `registrySource: 'fallback'` flag + `files[]` show the cause.
+    if (req.method === 'GET' && req.url === '/api/registry-health') {
+      sendJson(res, 200, registryHealth());
+      return;
+    }
+
     if (req.method === 'GET' && req.url === '/api/qwen-orchestrator-health') {
       sendJson(res, 200, {
         ok: true,
@@ -64,6 +77,25 @@ const server = http.createServer(async (req, res) => {
           '/api/generate-qwen-orchestrator-fallback'
         ]
       });
+      return;
+    }
+
+    // Read-only routing diagnostic: returns the deterministic explicit-route
+    // prefab ids for a prompt plus registry health. No model invocation.
+    if (req.method === 'GET' && req.url && req.url.startsWith('/api/route-probe')) {
+      const url = new URL(req.url, 'http://127.0.0.1');
+      const prompt = url.searchParams.get('prompt') ?? '';
+      const validate = url.searchParams.get('validate') === '1';
+      if (validate) {
+        const { retrievePrefabs, retrievePrefabsWithEmbeddings, validateOrchestrationPlan } = await import('../src/prefab/prefab-engine');
+        const candidates = url.searchParams.get('embeddings') === '1'
+          ? (await retrievePrefabsWithEmbeddings(prompt, 6)).candidates
+          : retrievePrefabs(prompt, 6);
+        const plan = validateOrchestrationPlan({}, prompt, candidates);
+        sendJson(res, 200, { prompt, routed: resolveIntentPrefabIds(prompt), candidates: candidates.map((c) => c.prefabId + ':' + c.score.toFixed(3)), planPrimary: plan.items[0]?.prefabId, planItems: plan.items.map((i) => i.prefabId) });
+        return;
+      }
+      sendJson(res, 200, { prompt, routed: resolveIntentPrefabIds(prompt), health: registryHealth() });
       return;
     }
 
@@ -183,6 +215,22 @@ const server = http.createServer(async (req, res) => {
           includeA2UIBaseline: input.includeA2UIBaseline
         },
         { configPath }
+      );
+      sendJson(res, 200, result);
+      return;
+    }
+
+    // Dual-model semantic screen: runs Qwen3.5 2B + GLM-5.1 on the same prompt
+    // in parallel, records comparison / template-gap / training target to
+    // data/model-screens/*.jsonl. Bypass observation layer — does NOT change the
+    // final UI route. GLM failure degrades to glmScreen.status=provider_error
+    // without breaking the API. May take ~60-120s (local model + cloud model).
+    if (req.method === 'POST' && req.url === '/api/generate-model-screen') {
+      const body = await readJsonBody(req);
+      const input = modelScreenRequestSchema.parse(body);
+      const result = await generateModelScreen(
+        { id: input.id, prompt: input.prompt, qwenProfile: input.qwenProfile, glmProfile: input.glmProfile, persist: input.persist },
+        { configPath, persist: input.persist ?? true }
       );
       sendJson(res, 200, result);
       return;

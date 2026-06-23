@@ -1,0 +1,64 @@
+{
+  "$schema": "domain-vocab.0.1",
+  "description": "Single source of truth for domain/task/ui-intent vocabulary. Consumed by analyzeQueryFacets (prefab-engine) and shared with orchestrator/structure-engine intent classifiers. Add a new domain/task here once and all matchers pick it up.",
+  "domains": [
+    { "tag": "time", "regex": "时间|几点|闹钟|定时|番茄钟|倒计时|计时|还有多久|距离|世界钟|时区" },
+    { "tag": "weather", "regex": "天气|温度|降雨|带伞|气温|降温|穿衣" },
+    { "tag": "mobility", "regex": "打车|叫车|网约车|出租车|通勤|地铁|公交|航班|机场" },
+    { "tag": "media", "regex": "耳机|音乐|播放|歌曲|AirPods|播客|歌单|音量" },
+    { "tag": "focus", "regex": "免打扰|勿扰|专注|会议|通知拦截" },
+    { "tag": "finance", "regex": "账单|信用卡|还款|金额|房租|花呗|预算|AA|分账|转账" },
+    { "tag": "shopping", "regex": "购物|商品|比价|买|价格|优惠|券|值得" },
+    { "tag": "product", "regex": "Mac Studio|DGX Spark|AI Max|显卡|工作站|服务器|芯片|显存|算力|本地大模型" },
+    { "tag": "home", "regex": "空调|灯|窗帘|家居|房间|场景模式|回家模式|离家模式|睡眠模式" },
+    { "tag": "sports", "regex": "观赛|看球|苏超|英超|中超|世界杯|NBA|比赛|联赛|开赛|球队|足球|篮球|比分" },
+    { "tag": "event", "regex": "演唱会|活动|发布会|会议|考试|马拉松|旅行|出差" },
+    { "tag": "device", "regex": "电量|省电|存储|内存|清理|屏幕|网络|隐私|设备|系统" },
+    { "tag": "health", "regex": "睡眠|早睡|助眠|休息|熬夜|健康|吃药|服药|喝水|运动|健身|打卡|步数" },
+    { "tag": "care", "regex": "关怀|亲人|家人|妈妈|老爸|朋友|问候|关心" },
+    { "tag": "communication", "regex": "回复|消息|草稿|微信|邮件|短信|发给|告诉|客户|老板" },
+    { "tag": "security", "regex": "安全|隐私|登录|异地|账号|密码|权限|冻结|改密" },
+    { "tag": "util", "regex": "计算|换算|单位|汇率|AA|分账|二维码|扫码|翻译|备忘|记一下" },
+    { "tag": "work", "regex": "工作台|待办|任务|项目|早会|日报|仪表盘|dashboard" },
+    { "tag": "monitor", "regex": "快递|物流|股票|行情|比分|赛程|监控" }
+  ],
+  "tasks": [
+    { "tag": "countdown", "regex": "倒计时|计时|还有多久|距离" },
+    { "tag": "reminder", "regex": "提醒|通知|闹钟|到点" },
+    { "tag": "alarm", "regex": "闹钟|叫我|叫醒|几点起|定时" },
+    { "tag": "timer", "regex": "番茄钟|计时器|倒计时.*分钟|定个.*分钟" },
+    { "tag": "checklist", "regex": "清单|准备|待办|打卡|勾选" },
+    { "tag": "log", "regex": "记一下|记录|打卡|今天.*喝|今天.*睡|今天.*走" },
+    { "tag": "action", "regex": "打开|关闭|开启|调高|调低|播放|发送|清理|冻结|改密" },
+    { "tag": "compare", "regex": "对比|比较|vs|VS|哪个好|选哪个" },
+    { "tag": "form", "regex": "表单|登记|收集|填写|报名" },
+    { "tag": "dashboard", "regex": "仪表盘|面板|概览|dashboard" },
+    { "tag": "timeline", "regex": "时间线|流程|计划|行程|路线" },
+    { "tag": "calculate", "regex": "算|计算|AA|分账|换算|等于|多少钱" },
+    { "tag": "draft", "regex": "回复|草稿|帮我写|帮我回|发个|告诉" },
+    { "tag": "share", "regex": "分享|发给|转发|二维码|扫码" }
+  ],
+  "uiIntents": [
+    { "tag": "countdown", "regex": "倒计时|计时|还有多久" },
+    { "tag": "single_card", "regex": "卡片|一张|单卡" },
+    { "tag": "confirm", "regex": "确认|高风险|是否|要不要" },
+    { "tag": "dashboard", "regex": "仪表盘|面板|概览|dashboard" },
+    { "tag": "timeline", "regex": "时间线|流程|计划|步骤" },
+    { "tag": "form", "regex": "表单|填写|登记|报名" },
+    { "tag": "card", "regex": "生成|卡片|界面|页面" }
+  ],
+  "promptClasses": {
+    "openEnded": {
+      "regex": "工作台|dashboard|运营|销售主管|动态|上午计划|安排.*计划|设计一个|自由|开放",
+      "description": "Prompts needing full cloud structure generation rather than a prefab slot-fill."
+    },
+    "risky": {
+      "regex": "付款|支付|转账|扣款|改密码|改密|冻结|发短信|发送短信|发微信|控制空调|打开空调|关闭灯|打开灯|删除|注销",
+      "description": "Prompts requiring confirmation and/or safety-deterministic path."
+    },
+    "multiIntent": {
+      "regex": "(并|同时|然后|顺便|以及|和).*(短信|微信|提醒|倒计时|天气|免打扰|打开|关闭|闹钟|吃药|喝水)",
+      "description": "Prompts that should produce multiple orchestration items."
+    }
+  }
+}
