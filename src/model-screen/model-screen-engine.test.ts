@@ -27,9 +27,10 @@ describeOrSkip('generateModelScreen', () => {
     // Record is schema-valid.
     expect(() => modelScreenRecordSchema.parse(response.record)).not.toThrow();
     expect(response.record.qwenScreen.status).toBe('success');
-    // GLM with no key -> provider_error; with a key -> success. Either is valid
-    // as long as the API did not throw and Qwen is preserved.
-    expect(['success', 'provider_error', 'parse_error']).toContain(response.record.glmScreen.status);
+    // GLM may succeed, provider_error (no key), parse_error, or
+    // validator_fallback (model ran but tripped the validator). Any of these is
+    // acceptable — the contract is that the API did not throw and Qwen is preserved.
+    expect(['success', 'provider_error', 'parse_error', 'validator_fallback']).toContain(response.record.glmScreen.status);
     expect(response.record.comparison).toBeDefined();
     expect(response.record.templateGap).toBeDefined();
     expect(response.record.trainingTarget).toBeDefined();
@@ -61,4 +62,29 @@ describeOrSkip('generateModelScreen', () => {
     expect(allContent).not.toMatch(/GLM_API_KEY=/);
     expect(allContent).not.toMatch(/Authorization/i);
   }, 90000);
+
+  it('runGlm=false skips the GLM screen (provider_error) without invoking cloud or erroring', async () => {
+    const response = await generateModelScreen(
+      { id: 'qwen-only-screen', prompt: '上海今天需要带伞吗', qwenProfile: 'qwen05b_orchestrator' },
+      { persist: false, runGlm: false }
+    );
+    // Qwen still ran and succeeded.
+    expect(response.record.qwenScreen.status).toBe('success');
+    // GLM screen is a synthesized provider_error (skipped), NOT a real error.
+    expect(response.record.glmScreen.status).toBe('provider_error');
+    // No errors surfaced (skip is not a failure).
+    expect(response.errors).toEqual([]);
+  }, 90000);
+
+  it('runQwen=false skips the Qwen screen without invoking the local model', async () => {
+    const response = await generateModelScreen(
+      { id: 'glm-only-screen', prompt: '上海今天需要带伞吗' },
+      { persist: false, runQwen: false }
+    );
+    expect(response.record.qwenScreen.status).toBe('provider_error');
+    expect(response.errors).toEqual([]);
+    // A record is still produced (the engine never throws on a skip).
+    expect(response.record.version).toBe('model-screen.0.1');
+  }, 90000);
 });
+

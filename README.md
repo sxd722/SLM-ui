@@ -10,6 +10,8 @@ The current system is no longer only an A2UI/Lit renderer. It now contains multi
 - **A2UI baseline:** GLM or local models can still generate A2UI v0.1 JSON for comparison.
 - **React prefab renderer:** the main demo renderer uses deterministic React prefab components instead of letting models generate UI code.
 - **Model screen dataset:** Qwen and GLM semantic decisions are recorded into JSONL for template gap analysis and future distillation.
+- **Template orthogonality audit:** prefab registry health is checked offline for overlap, generic overuse risk, coverage, and content-contract gaps.
+- **Batch coverage screen:** curated prompt suites can be run without the browser to accumulate Qwen-vs-GLM routing differences.
 
 The goal is not open-ended UI code generation. The core thesis is:
 
@@ -163,6 +165,122 @@ data/model-screens/training-targets.jsonl
 
 These files are runtime data and should not be committed.
 
+### Template Orthogonality Audit
+
+Use this when you want to understand whether the prefab registry itself is healthy before judging model quality.
+
+```powershell
+npm run prefab-audit -- --out-dir reports/prefab-audit
+```
+
+The audit reads:
+
+```text
+data/prefabs/registry-base.json
+data/prefabs/registry-additions.json
+```
+
+It writes:
+
+```text
+reports/prefab-audit/audit.json
+reports/prefab-audit/audit.md
+```
+
+The report includes:
+
+- pairwise prefab overlap by keyword, example n-gram, tags, and slots
+- generic-vs-specialized bleed risk
+- same-domain/same-task overlap risk
+- missing content contract coverage
+- rough registry health score
+
+This is deterministic. It does not call Qwen, GLM, or any cloud model.
+
+### Coverage Suite And Batch Screen
+
+The coverage suite is the main offline dataset for testing routing coverage and accumulating training data.
+
+Input:
+
+```text
+data/eval/prefab-coverage-suite.jsonl
+```
+
+Each row contains a prompt, category, and expected prefab hints:
+
+```json
+{"id":"coverage.time_alarm.001","prompt":"明早7点叫我起床","category":"time_alarm","expectedPrefabIds":["time.alarm_set"]}
+```
+
+Run a small batch:
+
+```powershell
+npm run model-screen:batch -- --input data/eval/prefab-coverage-suite.jsonl --limit 20 --out-dir reports/model-screen-runs/smoke
+```
+
+Analyze the batch:
+
+```powershell
+npm run model-screen:analyze -- --input reports/model-screen-runs/smoke/records.jsonl
+```
+
+Export training candidates:
+
+```powershell
+npm run model-screen:export-training -- --input reports/model-screen-runs/smoke/records.jsonl --out data/training/qwen-orchestrator-sft.jsonl
+```
+
+Batch outputs:
+
+```text
+reports/model-screen-runs/<run>/
+  records.jsonl
+  training-targets.jsonl
+  errors.jsonl
+  manifest.json
+  summary.json
+  summary.md
+  template-gap-candidates.jsonl
+  finetune-candidates.jsonl
+```
+
+Key analysis concepts:
+
+- **confusion matrix:** `confusionMatrix[glmPrimary][qwenPrimary] = count`; shows which prefab Qwen confuses against GLM.
+- **template gap:** deterministic label for cases such as `qwen_generic_overuse`, `missing_template_candidate`, `composition_gap`, and `semantic_disagreement`.
+- **valid-pair metrics:** model-quality metrics computed only when both Qwen and GLM screens succeeded, excluding provider errors.
+
+Useful switches:
+
+```powershell
+--qwen-only       # run only local Qwen screen
+--glm-only        # run only GLM screen
+--force           # rerun completed ids in the output dir
+--concurrency 1   # keep 1 for local CPU and GLM rate-limit safety
+```
+
+### MLP Router Training Flywheel
+
+The planned next local-router path is documented in:
+
+```text
+MLP-MULTIHEAD-ROUTER-TRAINING-FLYWHEEL-PLAN.md
+```
+
+Target architecture:
+
+```text
+coverage/model-screen records
+  -> clean training targets
+  -> lightweight multi-head MLP router
+  -> prefab/tool/slot/content-field predictions
+  -> deterministic validator/compiler
+  -> React prefab renderer
+```
+
+The MLP router is intended to replace `topK + Qwen3.5-2B` for fast local routing once enough teacher/critic data exists.
+
 ### A2UI Evaluation Baseline
 
 The original A2UI pipeline is still available for baseline comparison.
@@ -223,6 +341,7 @@ src/
   prefab-react/       deterministic React prefab components and island mounting
   prefab-renderer/    browser demo entry, prompt lab, compare panels
   model-screen/       Qwen-vs-GLM semantic screen, comparison, JSONL training records
+  prefab-audit/       offline registry orthogonality and coverage audit
   content-planner/    capability-aware field/entity planning for rich prefabs
   orchestrator/       Qwen local gate and GLM fallback composition
   structure/          UIStructurePlan generation and rendering support
@@ -236,6 +355,10 @@ src/
 tools/
   serve-inference.ts          local HTTP API server
   generate-model-screen.ts    CLI for Qwen-vs-GLM screen records
+  model-screen-batch.ts       batch runner over coverage suites
+  model-screen-analyze.ts     confusion matrix and template-gap analysis
+  model-screen-export-training.ts  export clean training candidates
+  prefab-audit.ts             prefab orthogonality audit
   generate-a2ui.ts            A2UI generation CLI
   run-pipeline.ts             generation + evaluation pipeline
   prefab-routing-eval.ts      routing evaluation
@@ -245,6 +368,7 @@ tools/
 data/
   prefabs/             tracked prefab registry, intent rules, vocab
   eval/                tracked eval cases; generated eval results are ignored
+  eval/prefab-coverage-suite.jsonl  curated routing coverage suite
   model-screens/       generated Qwen/GLM screen and training JSONL
   run-traces/          generated per-run traces
   generated/           generated A2UI JSONL
@@ -277,9 +401,13 @@ npm run serve:inference      # local API server on 8787
 npm run build                # TypeScript + Vite build
 npm run test:react           # Vitest suite
 npm run prefab-lint          # prefab registry lint
+npm run prefab-audit         # offline registry orthogonality audit
 npm run prefab-routing-eval  # routing evaluation
 npm run prefab-engine-tests  # prefab engine smoke tests
 npm run model-screen -- --prompt "生成一个世界杯观赛卡片"
+npm run model-screen:batch -- --limit 20
+npm run model-screen:analyze -- --input reports/model-screen-runs/<run>/records.jsonl
+npm run model-screen:export-training -- --input reports/model-screen-runs/<run>/records.jsonl
 npm run check:model:qwen35
 npm run evaluate
 ```
@@ -295,6 +423,8 @@ npm run evaluate
 - `TEMPLATE-UPGRADE-CHANGES.md` - template registry/routing upgrade notes
 - `TEMPLATE-UPGRADE-REVIEW-TEST-PLAN.md` - template upgrade review and test plan
 - `MODEL-SCREEN-DATA-PLAN.md` - dual-model semantic screen data plan
+- `TEMPLATE-ORTHOGONALITY-AUDIT-AND-BATCH-SCREEN-PLAN.md` - prefab audit and batch screen implementation plan
+- `MLP-MULTIHEAD-ROUTER-TRAINING-FLYWHEEL-PLAN.md` - lightweight multi-head router training flywheel plan
 - `CODE-REVIEW-REPORT-2026-06-23.md` - demo-level code review
 - `REMAINING-TODO.md` - remaining implementation checklist
 

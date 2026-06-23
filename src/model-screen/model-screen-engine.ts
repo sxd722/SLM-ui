@@ -24,6 +24,12 @@ export interface GenerateModelScreenOptions {
   configPath?: string;
   /** Append records to data/model-screens/*.jsonl. Default true. */
   persist?: boolean;
+  /** Run the Qwen (local) screen. Default true. When false, the Qwen screen is
+   * synthesized as a skipped provider_error and no local model is invoked —
+   * used by --qwen-only=false / --glm-only batch modes. */
+  runQwen?: boolean;
+  /** Run the GLM (cloud) screen. Default true. */
+  runGlm?: boolean;
 }
 
 export interface GenerateModelScreenResponse {
@@ -80,17 +86,23 @@ export async function generateModelScreen(
   const qwenProfile = request.qwenProfile ?? DEFAULT_QWEN_PROFILE;
   const glmProfile = request.glmProfile ?? DEFAULT_GLM_PROFILE;
   const persist = options.persist ?? true;
+  const runQwen = options.runQwen ?? true;
+  const runGlm = options.runGlm ?? true;
   const errors: string[] = [];
 
   const [qwenSettled, glmSettled] = await Promise.allSettled([
-    generatePrefab(
-      { id: request.id, prompt: request.prompt, profile: qwenProfile },
-      { configPath: options.configPath, profileName: qwenProfile, orchestrator: 'local-0.5b', allowCloudFallback: false, teacherTrace: false }
-    ),
-    generatePrefab(
-      { id: `${request.id}.glm-screen`, prompt: request.prompt, profile: glmProfile },
-      { configPath: options.configPath, profileName: glmProfile, orchestrator: 'glm51', fullRegistry: true, teacherTrace: true }
-    )
+    runQwen
+      ? generatePrefab(
+          { id: request.id, prompt: request.prompt, profile: qwenProfile },
+          { configPath: options.configPath, profileName: qwenProfile, orchestrator: 'local-0.5b', allowCloudFallback: false, teacherTrace: false }
+        )
+      : Promise.reject(new Error('qwen screen skipped (runQwen=false)')),
+    runGlm
+      ? generatePrefab(
+          { id: `${request.id}.glm-screen`, prompt: request.prompt, profile: glmProfile },
+          { configPath: options.configPath, profileName: glmProfile, orchestrator: 'glm51', fullRegistry: true, teacherTrace: true }
+        )
+      : Promise.reject(new Error('glm screen skipped (runGlm=false)'))
   ]);
 
   // Qwen screen (carries gateDecision).
@@ -99,7 +111,10 @@ export async function generateModelScreen(
     const gate = decideGate(qwenSettled.value, request.prompt);
     qwenScreen = normalizePrefabResultToScreenResult(qwenSettled.value, { gateDecision: gate });
   } else {
-    errors.push(`qwen: ${qwenSettled.reason instanceof Error ? qwenSettled.reason.message : String(qwenSettled.reason)}`);
+    const reason = qwenSettled.reason instanceof Error ? qwenSettled.reason.message : String(qwenSettled.reason);
+    // A deliberate skip (runQwen=false) is not an error to surface; a real
+    // failure (model timeout/parse) is recorded for the batch errors log.
+    if (!reason.includes('skipped (runQwen=false)')) errors.push(`qwen: ${reason}`);
     qwenScreen = errorScreen(undefined, qwenSettled.reason, qwenProfile, 'local');
   }
 
@@ -108,8 +123,8 @@ export async function generateModelScreen(
   if (glmSettled.status === 'fulfilled') {
     glmScreen = normalizePrefabResultToScreenResult(glmSettled.value, { teacherTrace: glmSettled.value.teacherTrace });
   } else {
-    const message = glmSettled.reason instanceof Error ? glmSettled.reason.message : String(glmSettled.reason);
-    errors.push(`glm: ${message}`);
+    const reason = glmSettled.reason instanceof Error ? glmSettled.reason.message : String(glmSettled.reason);
+    if (!reason.includes('skipped (runGlm=false)')) errors.push(`glm: ${reason}`);
     // GLM failures are expected (rate limit / no key) — degrade gracefully to a
     // provider_error screen and keep the Qwen result intact.
     glmScreen = errorScreen(undefined, glmSettled.reason, glmProfile, 'glm-5.1');
